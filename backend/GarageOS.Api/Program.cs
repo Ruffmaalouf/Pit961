@@ -19,6 +19,10 @@ using GarageOS.Infrastructure.Data.Customers;
 using GarageOS.Infrastructure.Data.Vehicles;
 using GarageOS.Infrastructure.Data.Jobs;
 using GarageOS.Application.Jobs;
+using GarageOS.Application.RepairTasks;
+using GarageOS.Infrastructure.Data.RepairTasks;
+using GarageOS.Application.JobParts;
+using GarageOS.Infrastructure.Data.JobParts;
 using GarageOS.Infrastructure.Data.Seed;
 using GarageOS.Infrastructure.Email;
 using GarageOS.Infrastructure.Security;
@@ -236,6 +240,15 @@ builder.Services.AddScoped<IJobQueryRepository, JobQueryRepository>();
 builder.Services.AddScoped<JobManagementService>();
 builder.Services.AddScoped<JobStatusService>();
 builder.Services.AddScoped<FloorBoardService>();
+
+// P2-WP5 -- RepairTask/JobPart vertical slice. Each mutation repository is the sole
+// authoritative write surface for its table, enforced by RepairTaskMutationBoundaryTests/
+// JobPartMutationBoundaryTests. Both services depend on IJobQueryRepository (registered
+// above) to validate a new row's parent JobId.
+builder.Services.AddScoped<IRepairTaskMutationRepository, RepairTaskMutationRepository>();
+builder.Services.AddScoped<RepairTaskService>();
+builder.Services.AddScoped<IJobPartMutationRepository, JobPartMutationRepository>();
+builder.Services.AddScoped<JobPartService>();
 
 // Sliding-window rate limiters, partitioned by remote IP (WP-4 brief §15). Real-IP
 // resolution behind a reverse proxy (X-Forwarded-For trust) is deferred per Decision #5

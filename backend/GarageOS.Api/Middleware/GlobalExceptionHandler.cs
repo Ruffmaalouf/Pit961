@@ -116,6 +116,53 @@ public sealed class GlobalExceptionHandler(
             return true;
         }
 
+        // P2-WP5: an invalid RepairTask.Status transition attempt -- see
+        // InvalidRepairTaskStatusTransitionException's doc comment for why this is 400, not
+        // 403. Mirrors the InvalidJobStatusTransitionException block above exactly.
+        if (exception is InvalidRepairTaskStatusTransitionException invalidRepairTaskTransitionException)
+        {
+            logger.LogWarning(exception, "InvalidRepairTaskStatusTransitionException reached the global handler for {Method} {Path}: {From} -> {To}.",
+                httpContext.Request.Method, httpContext.Request.Path,
+                invalidRepairTaskTransitionException.FromStatus, invalidRepairTaskTransitionException.AttemptedStatus);
+
+            var invalidRepairTaskTransitionDetails = new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = "Invalid repair task status transition.",
+                Type = "https://tools.ietf.org/html/rfc7231#section-6.5.1",
+                Instance = httpContext.Request.Path,
+            };
+            invalidRepairTaskTransitionDetails.Extensions["fromStatus"] = invalidRepairTaskTransitionException.FromStatus;
+            invalidRepairTaskTransitionDetails.Extensions["attemptedStatus"] = invalidRepairTaskTransitionException.AttemptedStatus;
+            httpContext.Response.StatusCode = invalidRepairTaskTransitionDetails.Status.Value;
+            await httpContext.Response.WriteAsJsonAsync(
+                invalidRepairTaskTransitionDetails, options: null, contentType: "application/problem+json", cancellationToken);
+            return true;
+        }
+
+        // P2-WP5: an invalid JobPart.Status transition attempt -- same rationale as
+        // InvalidRepairTaskStatusTransitionException immediately above.
+        if (exception is InvalidJobPartStatusTransitionException invalidJobPartTransitionException)
+        {
+            logger.LogWarning(exception, "InvalidJobPartStatusTransitionException reached the global handler for {Method} {Path}: {From} -> {To}.",
+                httpContext.Request.Method, httpContext.Request.Path,
+                invalidJobPartTransitionException.FromStatus, invalidJobPartTransitionException.AttemptedStatus);
+
+            var invalidJobPartTransitionDetails = new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = "Invalid job part status transition.",
+                Type = "https://tools.ietf.org/html/rfc7231#section-6.5.1",
+                Instance = httpContext.Request.Path,
+            };
+            invalidJobPartTransitionDetails.Extensions["fromStatus"] = invalidJobPartTransitionException.FromStatus;
+            invalidJobPartTransitionDetails.Extensions["attemptedStatus"] = invalidJobPartTransitionException.AttemptedStatus;
+            httpContext.Response.StatusCode = invalidJobPartTransitionDetails.Status.Value;
+            await httpContext.Response.WriteAsJsonAsync(
+                invalidJobPartTransitionDetails, options: null, contentType: "application/problem+json", cancellationToken);
+            return true;
+        }
+
         logger.LogError(exception, "Unhandled exception processing {Method} {Path}",
             httpContext.Request.Method, httpContext.Request.Path);
 

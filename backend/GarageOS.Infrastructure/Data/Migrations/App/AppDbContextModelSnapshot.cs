@@ -934,6 +934,12 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id")
                         .HasName("pk_job_parts");
 
@@ -942,6 +948,9 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
 
                     b.HasIndex("JobId")
                         .HasDatabaseName("job_parts_job_idx");
+
+                    b.HasIndex("GarageId", "JobId", "Status")
+                        .HasDatabaseName("job_parts_garage_job_status_idx");
 
                     b.ToTable("job_parts", null, t =>
                         {
@@ -1191,6 +1200,12 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id")
                         .HasName("pk_repair_tasks");
 
@@ -1203,6 +1218,9 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
 
                     b.HasIndex("JobId")
                         .HasDatabaseName("repair_tasks_job_idx");
+
+                    b.HasIndex("GarageId", "JobId", "Status")
+                        .HasDatabaseName("repair_tasks_garage_job_status_idx");
 
                     b.ToTable("repair_tasks", null, t =>
                         {

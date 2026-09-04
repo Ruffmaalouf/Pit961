@@ -1,3 +1,4 @@
+using GarageOS.Domain.Common;
 using GarageOS.Domain.Entities;
 using GarageOS.Infrastructure.Data;
 
@@ -50,8 +51,13 @@ public static class ResourceSeedHelpers
         return user;
     }
 
-    /// <summary>Seeds a full customer + vehicle + user + job chain for one garage.</summary>
-    public static async Task<Job> SeedJobAsync(IntegrationTestFixture fixture, Guid garageId)
+    /// <summary>Seeds a full customer + vehicle + user + job chain for one garage. Defaults
+    /// to Job's own entity default status ("checked_in") to preserve every pre-existing
+    /// caller's behavior unchanged; P2-WP5 QA-remediation (BLOCKER B1) callers that need an
+    /// activated Job (to create/transition a RepairTask or JobPart through the real service,
+    /// which now gates on Job.Status) pass <paramref name="status"/> explicitly -- see
+    /// RepairTasksApiTests/JobPartsApiTests.</summary>
+    public static async Task<Job> SeedJobAsync(IntegrationTestFixture fixture, Guid garageId, string status = JobStatuses.CheckedIn)
     {
         var customer = await SeedCustomerAsync(fixture, garageId);
         var vehicle = await SeedVehicleAsync(fixture, garageId, customer.Id);
@@ -65,6 +71,7 @@ public static class ResourceSeedHelpers
             CustomerId = customer.Id,
             VehicleId = vehicle.Id,
             CreatedBy = user.Id,
+            Status = status,
         };
         db.Jobs.Add(job);
         await db.SaveChangesAsync();
@@ -78,6 +85,42 @@ public static class ResourceSeedHelpers
         db.Estimates.Add(estimate);
         await db.SaveChangesAsync();
         return estimate;
+    }
+
+    public static async Task<RepairTask> SeedRepairTaskAsync(
+        IntegrationTestFixture fixture, Guid garageId, Guid jobId, Guid? assignedMechanicId = null, string status = "pending")
+    {
+        await using var db = fixture.CreateAppDbContext(new FakeCurrentTenant { GarageId = garageId });
+        var task = new RepairTask
+        {
+            GarageId = garageId,
+            JobId = jobId,
+            Name = "Seed repair task",
+            AssignedMechanicId = assignedMechanicId,
+            Status = status,
+        };
+        db.RepairTasks.Add(task);
+        await db.SaveChangesAsync();
+        return task;
+    }
+
+    public static async Task<JobPart> SeedJobPartAsync(
+        IntegrationTestFixture fixture, Guid garageId, Guid jobId, string status = "needed")
+    {
+        await using var db = fixture.CreateAppDbContext(new FakeCurrentTenant { GarageId = garageId });
+        var part = new JobPart
+        {
+            GarageId = garageId,
+            JobId = jobId,
+            Name = "Seed job part",
+            Quantity = 1,
+            UnitCost = 10m,
+            UnitPrice = 20m,
+            Status = status,
+        };
+        db.JobParts.Add(part);
+        await db.SaveChangesAsync();
+        return part;
     }
 
     public static async Task<Invoice> SeedInvoiceAsync(IntegrationTestFixture fixture, Guid garageId, Guid jobId)
