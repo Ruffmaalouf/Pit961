@@ -64,13 +64,46 @@ namespace GarageOS.Tests.Unit.Architecture;
 /// interpolation hole containing another interpolated string with its own holes is
 /// therefore already handled, not an open gap.
 ///
+/// Security Reviewer (independent security gate, 2026-09-04) filed KI-20, a MEDIUM,
+/// non-blocking finding: this file's own doc comment (above, prior revision) flagged raw
+/// string literals (`"""..."""`, `$"""..."""`) as an unhandled corner of the grammar, and
+/// by then the codebase HAD started using them (`JobMutationRepository.cs`'s
+/// `$"""UPDATE garage_sequences..."""`, `ResendEmailService.cs`'s multi-line
+/// `$"""&lt;p&gt;...{encodedLink}...&lt;/p&gt;"""`). Without a dedicated case, the opening `"""` was
+/// misread as an ordinary (already-closed) empty/near-empty interpolated string followed
+/// by a second string starting at the third `"`, which then ran unmasked to the next
+/// newline (or beyond) -- corrupting the mask for the rest of the file's scan and creating
+/// a forward-looking false-negative/false-positive risk for every downstream boundary
+/// test built on this helper. No live bypass was found (confirmed by direct review of
+/// every file containing a raw string literal at the time), but the gap was real and
+/// exploitable by a future change. Fixed by giving raw string literals (plain `"""..."""`
+/// and single-`$` interpolated `$"""..."""`, including the delimiter-length rule --
+/// closing requires a run of `"` at least as long as the opening run, so e.g. an opening
+/// `""""` is not prematurely closed by a `"""` inside the body) their own detection and
+/// consumption path (TryDetectRawStringStart / ConsumeRawStringBody), reusing the same
+/// hole-aware masking principle KI-17 established for ordinary interpolated strings:
+/// template text is masked, interpolation-hole code stays visible, and nested literals
+/// inside a hole (now including nested raw strings) recurse through the same masking
+/// logic via the shared TryConsumeNestedLiteralInHole helper (extracted from the
+/// hole-dispatch code KI-17/the two security-reviewer bypasses hardened, rather than
+/// duplicated). Unlike ordinary (non-verbatim) strings, a raw string's "unterminated on
+/// this line" fallback does NOT apply -- raw strings are routinely, legitimately
+/// multi-line, and the scan must find the true closing delimiter across line breaks.
+/// Raw strings with a multi-'$' custom hole-delimiter (e.g. `$$"""...{{expr}}..."""`,
+/// which frees a literal single `{`/`}` inside the body) are a real but rare C# 11+ shape;
+/// rather than silently mis-scan that shape, this scanner deliberately FAILS LOUD
+/// (throws `NotSupportedException` naming the construct and its position) the moment it
+/// detects a 2-or-more-'$' raw string prefix, both at the top level and nested inside a
+/// hole -- consistent with this file's existing philosophy that an unhandled construct
+/// must never produce a silent false sense of safety in a downstream boundary test.
+///
 /// Deliberately still a text-based heuristic, not a real C# lexer/parser -- it does not
-/// handle every corner of the C# grammar (e.g. raw string literals \"\"\"...\"\"\", which
-/// this codebase does not use anywhere today, confirmed by grep). If a future WP
-/// introduces raw string literals near estimate-mutation or authorization-attribute code,
-/// this masker will need a corresponding case added -- the same kind of visible,
-/// intentional speed bump as EstimateMutationBoundaryTests' existing Update()/Attach()
-/// allow-list note.
+/// handle every corner of the C# grammar (e.g. raw string interpolation with a
+/// multi-'$' custom hole delimiter, explicitly fail-loud above rather than silently
+/// mis-scanned). If a future WP introduces that shape near estimate-mutation or
+/// authorization-attribute code, this masker will need a corresponding case added -- the
+/// same kind of visible, intentional speed bump as EstimateMutationBoundaryTests' existing
+/// Update()/Attach() allow-list note.
 /// </summary>
 internal static class SourceScanUtilities
 {
@@ -110,6 +143,36 @@ internal static class SourceScanUtilities
                     sb.Append(' ').Append(' ');
                     i += 2;
                 }
+                continue;
+            }
+
+            // Raw string literal (C# 11+), plain or interpolated: """...""", $"""...""",
+            // """"...""""  (4+-quote delimiter), etc. Must be checked BEFORE the verbatim/
+            // interpolated/plain-string checks below: a naive check would see `$"""` and
+            // treat the first `"` after the `$` as an ordinary interpolated string's
+            // opening (and only) quote -- exactly the KI-20 bug. TryDetectRawStringStart
+            // requires >= 3 consecutive '"' characters (optionally preceded by one or more
+            // '$'), matching the real C# grammar rule that the opening delimiter is a
+            // greedy run of 3-or-more quotes.
+            if ((c == '"' || c == '$')
+                && TryDetectRawStringStart(text, i, n, out var rawDollarCount, out var rawQuoteCount))
+            {
+                if (rawDollarCount >= 2)
+                {
+                    throw new NotSupportedException(
+                        $"SourceScanUtilities.MaskLiteralsAndComments: encountered a raw string literal " +
+                        $"with a {rawDollarCount}-'$' custom interpolation-hole delimiter (e.g. " +
+                        "$$\"\"\"...{{expr}}...\"\"\") at index " + i + ". This scanner only supports 0 " +
+                        "('\"\"\"...\"\"\"') or 1 ('$\"\"\"...\"\"\"') leading '$' on a raw string literal " +
+                        "-- extend TryDetectRawStringStart/ConsumeRawStringBody before scanning a file " +
+                        "containing this construct, rather than risk a silently corrupted mask.");
+                }
+
+                var rawInterpolated = rawDollarCount == 1;
+                var delimEnd = i + rawDollarCount + rawQuoteCount;
+                for (var k = i; k < delimEnd; k++) sb.Append(text[k]);
+                i = delimEnd;
+                i = ConsumeRawStringBody(text, sb, i, n, interpolated: rawInterpolated, rawQuoteCount);
                 continue;
             }
 
@@ -256,40 +319,8 @@ internal static class SourceScanUtilities
                 i++;
                 continue;
             }
+            if (TryConsumeNestedLiteralInHole(text, sb, ref i, n, ch))
             {
-                var nestedVerbatim = ch == '@' && i + 1 < n && text[i + 1] == '"';
-                var nestedInterpVerbatimA = ch == '$' && i + 1 < n && text[i + 1] == '@' && i + 2 < n && text[i + 2] == '"';
-                var nestedInterpVerbatimB = ch == '@' && i + 1 < n && text[i + 1] == '$' && i + 2 < n && text[i + 2] == '"';
-                if (nestedVerbatim || nestedInterpVerbatimA || nestedInterpVerbatimB)
-                {
-                    var nestedInterpolated = nestedInterpVerbatimA || nestedInterpVerbatimB;
-                    var quoteIndex = nestedVerbatim ? i + 1 : i + 2;
-                    for (var k = i; k <= quoteIndex; k++) sb.Append(text[k]);
-                    i = quoteIndex + 1;
-                    i = ConsumeStringBody(text, sb, i, n, verbatim: true, interpolated: nestedInterpolated);
-                    continue;
-                }
-                var nestedInterp = ch == '$' && i + 1 < n && text[i + 1] == '"';
-                if (nestedInterp)
-                {
-                    sb.Append(text[i]).Append(text[i + 1]);
-                    i += 2;
-                    i = ConsumeStringBody(text, sb, i, n, verbatim: false, interpolated: true);
-                    continue;
-                }
-            }
-            if (ch == '"')
-            {
-                sb.Append('"');
-                i++;
-                i = ConsumeStringBody(text, sb, i, n, verbatim: false, interpolated: false);
-                continue;
-            }
-            if (ch == '\'')
-            {
-                sb.Append('\'');
-                i++;
-                i = ConsumeCharBody(text, sb, i, n);
                 continue;
             }
             // Real, live code character inside the hole -- keep it exactly as written.
@@ -298,6 +329,222 @@ internal static class SourceScanUtilities
         }
 
         return i;
+    }
+
+    // KI-20: detects whether a raw string literal (plain or 1-'$' interpolated) begins at
+    // index i, greedily counting a leading run of '$' characters followed by a run of '"'
+    // characters -- the real C# grammar rule for a raw string's opening delimiter is ANY
+    // run of 3-or-more consecutive double-quote characters (optionally '$'-prefixed for
+    // interpolation), not a fixed 3-quote sequence, because a longer opening run (e.g.
+    // """") is a legal, sometimes-necessary way to let the body safely contain a shorter
+    // run of literal quote characters (e.g. """) without prematurely closing the literal.
+    // Returns false (leaving dollarCount/quoteCount as the partial counts observed, which
+    // callers must not act on) when fewer than 3 quote characters follow the '$' run --
+    // that shape is not a raw string at all (e.g. plain `"..."`, `$"..."`), and callers
+    // must fall through to the existing non-raw string handling for it.
+    private static bool TryDetectRawStringStart(string text, int i, int n, out int dollarCount, out int quoteCount)
+    {
+        dollarCount = 0;
+        var j = i;
+        while (j < n && text[j] == '$')
+        {
+            dollarCount++;
+            j++;
+        }
+
+        var quoteStart = j;
+        while (j < n && text[j] == '"')
+        {
+            j++;
+        }
+        quoteCount = j - quoteStart;
+
+        return quoteCount >= 3;
+    }
+
+    // Consumes a raw string literal's body, starting immediately after its opening
+    // delimiter (the openingQuoteCount '"' characters, optionally preceded by a single
+    // '$' for an interpolated raw string -- multi-'$' custom hole delimiters are rejected
+    // with a loud exception by the caller before this method is ever invoked). Mirrors
+    // ConsumeStringBody's masking contract exactly: literal template content becomes
+    // spaces, newlines are preserved as-is so index alignment and line numbers survive,
+    // and (when interpolated) code inside a `{ }` hole stays fully unmasked.
+    //
+    // Two real differences from ordinary (non-raw) strings, both required by the C# 11+
+    // raw string grammar:
+    //  - No escape sequences exist in a raw string at all -- a '\' is just an ordinary
+    //    literal content character, never a "consume the next character too" escape (this
+    //    is why, unlike ConsumeStringBody, there is no '\\' special case here).
+    //  - Raw strings are routinely, legitimately multi-line, so (unlike
+    //    ConsumeStringBody's non-verbatim "unterminated on this line" safety fallback)
+    //    hitting a newline never ends the literal early; scanning continues across lines
+    //    to find the true closing delimiter.
+    // The closing delimiter is the first run of '"' characters, from this point onward,
+    // whose length is >= openingQuoteCount (the real C# rule: closing must have AT LEAST
+    // as many quote characters as the opening delimiter had). A shorter run of '"'
+    // characters encountered first is ordinary literal content and gets masked like any
+    // other character, so e.g. a `"""`-delimited literal's `""""`-opened body is not
+    // prematurely closed by an embedded run of only 3 quotes.
+    //
+    // When interpolated, raw string interpolation has no "{{"/"}}" doubling escape the way
+    // ordinary interpolated strings do (a literal '{' can only be represented by choosing
+    // a longer '$' run, which this scanner intentionally fails loud on rather than
+    // mis-scans -- see the multi-'$' check at both call sites) -- so every unescaped '{'
+    // at hole-depth 0 unconditionally opens a live interpolation hole, matched by a '}'
+    // back down to depth 0. Nested string/char literals declared inside a hole -- including
+    // nested raw string literals -- still get their own content masked, by recursing
+    // through the same TryConsumeNestedLiteralInHole dispatch ConsumeStringBody's hole
+    // branch uses, so this stays in lockstep with KI-17's hole-aware fix and the two
+    // security-reviewer-found nested-literal bypasses it also closed.
+    private static int ConsumeRawStringBody(string text, System.Text.StringBuilder sb, int i, int n, bool interpolated, int openingQuoteCount)
+    {
+        var depth = 0;
+
+        while (i < n)
+        {
+            var ch = text[i];
+
+            if (depth == 0)
+            {
+                if (ch == '"')
+                {
+                    var runStart = i;
+                    var runEnd = i;
+                    while (runEnd < n && text[runEnd] == '"')
+                    {
+                        runEnd++;
+                    }
+                    var runLength = runEnd - runStart;
+
+                    if (runLength >= openingQuoteCount)
+                    {
+                        // The true closing delimiter -- consume exactly openingQuoteCount
+                        // quote characters (unmasked, like every other literal delimiter
+                        // in this file); anything past that in the run is handled by the
+                        // caller as ordinary subsequent text.
+                        for (var k = 0; k < openingQuoteCount; k++)
+                        {
+                            sb.Append('"');
+                        }
+                        return runStart + openingQuoteCount;
+                    }
+
+                    // A run shorter than the closing delimiter requires -- literal quote
+                    // content, mask it like anything else in the literal's body.
+                    for (var k = 0; k < runLength; k++)
+                    {
+                        sb.Append(' ');
+                    }
+                    i = runEnd;
+                    continue;
+                }
+                if (interpolated && ch == '{')
+                {
+                    sb.Append('{');
+                    depth = 1;
+                    i++;
+                    continue;
+                }
+                sb.Append(ch == '\n' ? '\n' : ' ');
+                i++;
+                continue;
+            }
+
+            // depth > 0: inside a live interpolation hole -- identical real-code-stays-
+            // visible, nested-literal-gets-masked handling as ConsumeStringBody's hole
+            // branch, via the shared dispatcher.
+            if (ch == '{')
+            {
+                depth++;
+                sb.Append('{');
+                i++;
+                continue;
+            }
+            if (ch == '}')
+            {
+                depth--;
+                sb.Append('}');
+                i++;
+                continue;
+            }
+            if (TryConsumeNestedLiteralInHole(text, sb, ref i, n, ch))
+            {
+                continue;
+            }
+            // Real, live code character inside the hole -- keep it exactly as written.
+            sb.Append(ch);
+            i++;
+        }
+
+        return i;
+    }
+
+    // Shared by ConsumeStringBody's and ConsumeRawStringBody's interpolation-hole
+    // branches (depth > 0): detects whether a nested string/char/raw-string literal
+    // begins at index i, and if so, masks its content by recursing into the appropriate
+    // Consume*Body method, advances i past it, and returns true. Returns false (i
+    // unchanged) when ch does not start any recognized literal, so the caller treats ch as
+    // an ordinary live code character. Extracted here (KI-20) so a future fix to how
+    // nested literals are detected/dispatched cannot accidentally apply to only one of the
+    // two hole-bearing literal kinds.
+    private static bool TryConsumeNestedLiteralInHole(string text, System.Text.StringBuilder sb, ref int i, int n, char ch)
+    {
+        if (TryDetectRawStringStart(text, i, n, out var nestedDollarCount, out var nestedQuoteCount))
+        {
+            if (nestedDollarCount >= 2)
+            {
+                throw new NotSupportedException(
+                    $"SourceScanUtilities.MaskLiteralsAndComments: encountered a nested raw string " +
+                    $"literal with a {nestedDollarCount}-'$' custom interpolation-hole delimiter inside an " +
+                    "interpolation hole at index " + i + ". This scanner only supports 0 or 1 leading '$' " +
+                    "on a raw string literal -- extend TryDetectRawStringStart/ConsumeRawStringBody before " +
+                    "scanning a file containing this construct, rather than risk a silently corrupted mask.");
+            }
+
+            var nestedRawInterpolated = nestedDollarCount == 1;
+            var delimEnd = i + nestedDollarCount + nestedQuoteCount;
+            for (var k = i; k < delimEnd; k++) sb.Append(text[k]);
+            i = delimEnd;
+            i = ConsumeRawStringBody(text, sb, i, n, interpolated: nestedRawInterpolated, nestedQuoteCount);
+            return true;
+        }
+
+        var nestedVerbatim = ch == '@' && i + 1 < n && text[i + 1] == '"';
+        var nestedInterpVerbatimA = ch == '$' && i + 1 < n && text[i + 1] == '@' && i + 2 < n && text[i + 2] == '"';
+        var nestedInterpVerbatimB = ch == '@' && i + 1 < n && text[i + 1] == '$' && i + 2 < n && text[i + 2] == '"';
+        if (nestedVerbatim || nestedInterpVerbatimA || nestedInterpVerbatimB)
+        {
+            var nestedInterpolated = nestedInterpVerbatimA || nestedInterpVerbatimB;
+            var quoteIndex = nestedVerbatim ? i + 1 : i + 2;
+            for (var k = i; k <= quoteIndex; k++) sb.Append(text[k]);
+            i = quoteIndex + 1;
+            i = ConsumeStringBody(text, sb, i, n, verbatim: true, interpolated: nestedInterpolated);
+            return true;
+        }
+        var nestedInterp = ch == '$' && i + 1 < n && text[i + 1] == '"';
+        if (nestedInterp)
+        {
+            sb.Append(text[i]).Append(text[i + 1]);
+            i += 2;
+            i = ConsumeStringBody(text, sb, i, n, verbatim: false, interpolated: true);
+            return true;
+        }
+        if (ch == '"')
+        {
+            sb.Append('"');
+            i++;
+            i = ConsumeStringBody(text, sb, i, n, verbatim: false, interpolated: false);
+            return true;
+        }
+        if (ch == '\'')
+        {
+            sb.Append('\'');
+            i++;
+            i = ConsumeCharBody(text, sb, i, n);
+            return true;
+        }
+
+        return false;
     }
 
     private static int ConsumeCharBody(string text, System.Text.StringBuilder sb, int i, int n)

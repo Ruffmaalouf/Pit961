@@ -568,12 +568,22 @@ and `ResendEmailService.cs`), though neither file is currently scanned by
 `EstimateMutationBoundaryTests`' `Estimates.`/`Set<Estimate>()` anchors, so there is no
 live bypass today — confirmed independently by the Security Reviewer via direct code
 read of every Estimate-mutation-path file, finding no alternate mutation route.
-**Status: OPEN, non-blocking.** Not CRITICAL/HIGH: no reviewed file currently exploits
-the gap, and the "single mutation path" guarantee holds by direct inspection today, not
-only by this test. Risk is forward-looking — a future change adding a raw string literal
-to any file a boundary test scans could hide a genuine bypass introduced in that same
-change. Routed to `backend-engineer`: fix `SourceScanUtilities` to correctly
-mask/hole-handle `"""`/`$"""` raw string literals (mirroring KI-17's hole-aware fix for
-ordinary interpolated strings), or fail loud when one is encountered, then re-review with
-`security-reviewer`.
+**Status: CLOSED (2026-09-04).** `backend-engineer` (CODE AUTHOR) added dedicated
+raw-string-literal detection/masking (`TryDetectRawStringStart` / `ConsumeRawStringBody`,
+checked before the existing verbatim/interpolated/plain-string dispatch — the actual
+root-cause fix), correctly implementing the delimiter-length closing rule (closing `"`
+run must be `>=` the opening run, so a longer-delimited raw string is not prematurely
+closed by a shorter embedded quote run), hole-aware masking for `$"""..."""` reusing the
+same KI-17 hole-liveness principle via a new shared `TryConsumeNestedLiteralInHole`
+helper, no end-of-line fallback (raw strings are legitimately multiline), and a loud
+`NotSupportedException` for the out-of-scope multi-`$` custom-hole-delimiter shape
+(`$$"""...{{expr}}..."""`) rather than a silent mis-scan. 9 new adversarial tests added
+in `SourceScanUtilitiesTests.cs`, covering all required scenarios plus a KI-17 regression
+guard. Architecture suite 13/13 → 22/22; full backend suite 279/279 → 288/288 (204
+integration + 84 unit) — independently re-run by the device executor, matching the
+author's self-report exactly. `security-reviewer` independently re-reviewed the fix
+(adversarially re-checking the delimiter-length rule, hole liveness, the fail-loud path,
+and KI-16/KI-17 regression risk against the two real production files that motivated this
+finding, `JobMutationRepository.cs` and `ResendEmailService.cs`) and returned **PASS**
+with 0 CRITICAL/HIGH/MEDIUM findings. No Roslyn rewrite was needed.
 **Owner input needed?** No.
