@@ -1,14 +1,14 @@
 /**
  * Nav rail items for the garage-tenant shell.
  *
- * All 8 are inert placeholders for WP-8 — only the shell mechanism is in
- * scope, not the feature screens. There is deliberately no Settings item.
+ * Floor, Jobs and Customers are wired; remaining sections are explicitly
+ * marked unavailable in the shell. There is deliberately no Settings item.
  * Platform-admin navigation is a separate surface and is not represented here.
  */
 export interface NavItem {
   key: NavGlyphKey;
   label: string;
-  /** Route this item will own later; only `/floor` exists today. */
+  /** Top-level route represented by this navigation item. */
   path: string;
 }
 

@@ -1,134 +1,81 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { KineticWheel } from '@/components/kinetic-wheel';
 import * as jobsApi from '@/features/jobs/api';
 import { useCrumb } from '@/hooks/useCrumb';
 import { ApiError } from '@/services/apiClient';
 import { JOB_STATUS_LABELS, type FloorBoardColumnDto } from '@/types/api';
+import { FloorShopHall, floorJobColor, isPastPromise, type FloorJob } from './floor/FloorShopHall';
+import './floor/floor.css';
 
-/**
- * Real P2-WP3 Floor Board — GET /api/v1/jobs/floor-board, real data only.
- *
- * Design Lead ruling (DESIGN_IMPLEMENTATION_DIFFERENCES.md #15): prototype.html's
- * "Floor control" screen is a bay/lift ops-dashboard with zero backing data in
- * the real backend (no bay/lift model exists in P2-WP2/P2-WP3). This renders
- * instead as a status kanban — one column per backend status the floor-board
- * endpoint actually returns, in the order the API returns them — which is a
- * compatible extension of the approved dark/amber visual system, not a
- * redesign, and never fabricates bay/lift positions that don't exist.
- *
- * `useCrumb('FLOOR CONTROL')` preserves the WP-8 e2e assertion that the header
- * crumb reads "FLOOR CONTROL" on this screen.
- */
+const displayTime = (value: string) => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+/** Prototype Floor control, backed by the real job board. Unknown business metrics stay unknown. */
 export function FloorPage() {
   useCrumb('FLOOR CONTROL');
-
   const [columns, setColumns] = useState<FloorBoardColumnDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-
+  const [updatedAt, setUpdatedAt] = useState(() => new Date());
+  const [showPromises, setShowPromises] = useState(false);
   const load = useCallback(() => {
     setError(null);
-    jobsApi
-      .getFloorBoard()
-      .then((response) => setColumns(response.columns))
+    jobsApi.getFloorBoard()
+      .then((response) => { setColumns(response.columns); setUpdatedAt(new Date()); })
       .catch((err) => {
         setError(err instanceof ApiError ? err.title : 'Something went wrong. Please try again.');
         setColumns(null);
       });
   }, []);
+  useEffect(() => { load(); }, [load]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const totalJobs = columns?.reduce((sum, column) => sum + column.cards.length, 0) ?? 0;
+  const jobs: FloorJob[] = (columns ?? []).flatMap((column) => column.cards.map((card) => ({ ...card, status: column.status })));
+  const lateJobs = jobs.filter((job) => isPastPromise(job, updatedAt));
+  const awaitingApproval = jobs.filter((job) => job.status === 'awaiting_approval');
+  const promisedToday = jobs.filter((job) => job.promisedAt && new Date(job.promisedAt).toDateString() === updatedAt.toDateString());
+  const promises = [...jobs.filter((job) => job.promisedAt)].sort((a, b) => Date.parse(a.promisedAt!) - Date.parse(b.promisedAt!));
+  const actionJobs = [...jobs].filter((job) => isPastPromise(job, updatedAt) || job.customerWaiting || job.status === 'awaiting_approval' || job.status === 'estimate_pending')
+    .sort((a, b) => Number(isPastPromise(b, updatedAt)) - Number(isPastPromise(a, updatedAt)) || Number(b.customerWaiting) - Number(a.customerWaiting));
+  const technicianIds = [...new Set(jobs.filter((job) => job.primaryMechanicId).map((job) => job.primaryMechanicId!))];
+  const unassigned = jobs.filter((job) => !job.primaryMechanicId);
+  const countValue = (value: number) => columns ? String(value) : '—';
+  const meters = [
+    { label: 'ON SITE', value: countValue(jobs.length), note: 'open jobs on the floor', color: '#58a6c8', ratio: null },
+    { label: 'AT RISK', value: countValue(lateJobs.length), note: 'past promise time', color: '#d1564c', ratio: jobs.length ? lateJobs.length / jobs.length : 0 },
+    { label: 'BLOCKED', value: countValue(awaitingApproval.length), note: 'awaiting approval', color: '#c98a2f', ratio: jobs.length ? awaitingApproval.length / jobs.length : 0 },
+    { label: 'THROUGHPUT', value: '—', note: 'delivery history not available', color: '#59a97a', ratio: null },
+    { label: 'BILLED', value: '—', note: 'invoicing not available yet', color: '#e6e9ea', ratio: null },
+    { label: 'LABOR SOLD', value: '—', note: 'time tracking not available yet', color: '#8b7bd6', ratio: null },
+  ];
 
   return (
-    <div data-testid="floor-page" className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-sans text-[21px] font-semibold tracking-tight text-text-primary">Floor</h1>
-          <div className="mt-1 font-mono text-[11.5px] tracking-wide text-text-muted-3">
-            {columns ? `${totalJobs} OPEN JOB${totalJobs === 1 ? '' : 'S'} ON THE FLOOR` : 'LOADING…'}
-          </div>
-        </div>
-        <Button asChild data-testid="check-in-vehicle-button">
-          <Link to="/jobs/new">Check in vehicle</Link>
-        </Button>
+    <div data-testid="floor-page" className="floor-control">
+      <div className="floor-opening">
+      <div className="floor-title-row"><div><h1>Floor control</h1><p className="floor-overline floor-date-line">{updatedAt.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' }).toUpperCase()} · {columns ? `${jobs.length} OPEN JOBS · ${promisedToday.length} PROMISED TODAY · ${lateJobs.length} AT RISK` : 'LOADING FLOOR'}</p></div><div className="floor-toolbar"><Link to="/jobs/new" className="floor-button floor-button-primary" data-testid="check-in-vehicle-button">Check in vehicle</Link><button className="floor-button" onClick={() => setShowPromises((value) => !value)} aria-expanded={showPromises} aria-controls="floor-promise-clock">Promise clock</button></div></div>
+        <div className="floor-hero-art"><KineticWheel /></div>
+      </div>
+      <div className="floor-meters" aria-label="Floor metrics">{meters.map((meter) => <div className="floor-meter" key={meter.label} style={{ '--meter-color': meter.color } as CSSProperties}><div className="floor-overline">{meter.label}</div><div className="floor-meter-value">{meter.value}</div><div className={`floor-meter-track${meter.ratio === null ? ' floor-meter-unknown' : ''}`} aria-hidden="true"><span style={{ width: `${(meter.ratio ?? 0) * 100}%` }} /></div><div className="floor-meter-note">{meter.note}</div></div>)}</div>
+      {columns === null && !error && <div className="floor-notice" data-testid="floor-loading"><Spinner /><span>Loading floor…</span></div>}
+      {error && <div className="floor-notice floor-notice-error" data-testid="floor-error"><span role="alert">{error}</span><button className="floor-button" onClick={load}>Try again</button></div>}
+      <FloorShopHall jobs={jobs} now={updatedAt} loading={columns === null} />
+      {columns && jobs.length === 0 && <div className="floor-empty-strip" data-testid="floor-empty"><div><strong>The floor is ready.</strong><span>No open jobs on the floor yet.</span></div><Link to="/jobs/new">Check in the first vehicle <span aria-hidden="true">↗</span></Link></div>}
+      {showPromises && <section className="floor-panel floor-promises" id="floor-promise-clock" aria-label="Promise clock"><div className="floor-panel-heading"><h2>Promise clock</h2><span className="floor-overline">EARLIEST PROMISE FIRST</span></div>{promises.length ? promises.map((job) => <Link className="floor-promise-row" key={job.jobId} to={`/jobs/${job.jobId}`}><time dateTime={job.promisedAt!} className={isPastPromise(job, updatedAt) ? 'floor-late' : ''}>{new Date(job.promisedAt!).toLocaleDateString([], { day: 'numeric', month: 'short' })} · {displayTime(job.promisedAt!)}</time><span>{job.vehicleDisplay}</span><span>{job.jobNumber}</span><span>{JOB_STATUS_LABELS[job.status] ?? job.status}</span></Link>) : <p className="floor-muted-note">No promise times have been set. Add one from a job’s intake details.</p>}</section>}
+
+      <div className="floor-operations-grid">
+        <section className="floor-panel floor-actions"><div className="floor-panel-heading"><h2>Act now</h2><span className="floor-overline">PROMISES · WAITING · APPROVALS</span></div><div className="floor-action-list">{actionJobs.length ? actionJobs.slice(0, 5).map((job) => {
+          const late = isPastPromise(job, updatedAt);
+          return <Link className="floor-action" key={job.jobId} to={`/jobs/${job.jobId}`} style={{ '--job-color': floorJobColor(job, updatedAt) } as CSSProperties}><span className="floor-action-stripe" aria-hidden="true" /><div className="floor-action-copy"><strong>{job.vehicleDisplay}</strong><span>{job.customerDisplayName} · {late ? `Promised ${displayTime(job.promisedAt!)}` : job.customerWaiting ? 'Customer waiting' : JOB_STATUS_LABELS[job.status]}</span></div><div className="floor-action-reference"><strong>{job.jobNumber}</strong><span className="floor-overline">{late ? 'PAST PROMISE' : job.customerWaiting ? 'WAITING' : 'APPROVAL'}</span></div><span className="floor-action-link">{job.status === 'estimate_pending' ? 'Quote' : 'Review'} <span aria-hidden="true">↗</span></span></Link>;
+        }) : <div className="floor-quiet-state"><span className="floor-quiet-icon" aria-hidden="true">✓</span><strong>{columns ? 'Nothing needs attention right now' : 'Your next actions will appear here'}</strong><p>Late promises, waiting customers and approvals stay together here.</p></div>}</div>{actionJobs.length > 5 && <a className="floor-more-link" href="#floor-status-board">View all {actionJobs.length} jobs needing attention <span aria-hidden="true">↓</span></a>}</section>
+        <section className="floor-panel floor-cash"><div className="floor-panel-heading"><h2>Cash today</h2><span className="floor-overline">USD</span></div><div className="floor-cash-chart" aria-label="Cash chart unavailable until payments are recorded">{Array.from({ length: 12 }, (_, index) => <span className="floor-cash-baseline" key={index} aria-hidden="true" />)}<span className="floor-cash-unavailable">No billing activity available</span></div><div className="floor-cash-axis" aria-hidden="true"><span>08</span><span>12</span><span>NOW</span><span>19</span></div><dl className="floor-cash-totals"><div><dt>Billed</dt><dd>—</dd></div><div><dt>Collected</dt><dd className="floor-positive">—</dd></div><div><dt>Uncollected on floor</dt><dd className="floor-late">—</dd></div><div><dt>Gross profit</dt><dd>—</dd></div></dl><p className="floor-cash-footnote">Billing and payments are not available yet.</p></section>
       </div>
 
-      {columns === null && !error ? (
-        <div className="flex items-center justify-center gap-2 p-10 text-text-muted-2" data-testid="floor-loading">
-          <Spinner />
-          <span className="font-sans text-[13px]">Loading floor…</span>
-        </div>
-      ) : error ? (
-        <div className="p-10 text-center" data-testid="floor-error">
-          <p className="font-sans text-[13.5px] text-status-critical">{error}</p>
-          <Button variant="outline" size="sm" className="mt-3" onClick={load}>
-            Try again
-          </Button>
-        </div>
-      ) : totalJobs === 0 ? (
-        <div className="rounded-panel border border-border-subtle bg-surface-card p-10 text-center" data-testid="floor-empty">
-          <p className="font-sans text-[13.5px] text-text-muted-1">No open jobs on the floor yet.</p>
-          <Button size="sm" asChild className="mt-3">
-            <Link to="/jobs/new">Check in the first vehicle</Link>
-          </Button>
-        </div>
-      ) : (
-        <div className="flex gap-3.5 overflow-x-auto pb-2" data-testid="floor-board">
-          {columns!.map((column) => (
-            <div
-              key={column.status}
-              data-testid={`floor-column-${column.status}`}
-              className="flex w-[280px] flex-none flex-col rounded-panel border border-border-subtle bg-surface-card"
-            >
-              <div className="border-b border-border-subtle px-3.5 py-2.5">
-                <div className="font-sans text-[13px] font-semibold text-text-primary">
-                  {JOB_STATUS_LABELS[column.status] ?? column.status}
-                </div>
-                <div className="mt-0.5 font-mono text-[10px] tracking-wide text-text-muted-3">
-                  {column.status} · {column.cards.length}
-                </div>
-              </div>
+      <section className="floor-panel floor-technicians"><div className="floor-panel-heading"><div className="floor-heading-pair"><h2>Technician lanes</h2><span className="floor-overline">CURRENT ASSIGNMENTS</span></div><span className="floor-overline">TIME TRACKING NOT AVAILABLE YET</span></div><div className="floor-technician-list">{technicianIds.map((mechanicId) => {
+        const assigned = jobs.filter((job) => job.primaryMechanicId === mechanicId);
+        const name = assigned[0].primaryMechanicName ?? 'Assigned technician';
+        return <div className="floor-technician" key={mechanicId}><div className="floor-technician-name"><span className="floor-avatar">{name.split(' ').map((part) => part[0]).slice(0, 2).join('')}</span><div><strong>{name}</strong><span>{assigned.length} assigned job{assigned.length === 1 ? '' : 's'}</span></div></div><div className="floor-lane-track">{assigned.map((job) => <Link key={job.jobId} to={`/jobs/${job.jobId}`} className="floor-lane-job" style={{ '--job-color': floorJobColor(job, updatedAt) } as CSSProperties} title={`${job.vehicleDisplay} · ${JOB_STATUS_LABELS[job.status]}`}>{job.vehicleDisplay.split(' · ')[0]}</Link>)}</div><span className="floor-lane-total">{assigned.length}<small>JOBS</small></span></div>;
+      })}{(unassigned.length > 0 || technicianIds.length === 0) && <div className="floor-technician"><div className="floor-technician-name"><span className="floor-avatar">—</span><div><strong>Unassigned</strong><span>{unassigned.length ? 'Choose a technician' : 'No assignments yet'}</span></div></div><div className="floor-lane-track floor-lane-unassigned">{unassigned.length ? unassigned.slice(0, 5).map((job) => <Link className="floor-lane-job" key={job.jobId} to={`/jobs/${job.jobId}`} style={{ '--job-color': '#7c858c' } as CSSProperties}>{job.vehicleDisplay.split(' · ')[0]}</Link>) : <span>Assign a technician from a job’s intake details</span>}</div><span className="floor-lane-total">{columns ? unassigned.length : '—'}<small>JOBS</small></span></div>}</div></section>
 
-              <div className="flex flex-1 flex-col gap-2 p-2.5">
-                {column.cards.length === 0 ? (
-                  <div className="p-3 text-center font-sans text-[11.5px] text-text-muted-3">Empty</div>
-                ) : (
-                  column.cards.map((card) => (
-                    <Link
-                      key={card.jobId}
-                      to={`/jobs/${card.jobId}`}
-                      data-testid={`floor-card-${card.jobId}`}
-                      className="rounded-control border border-border-subtle bg-surface-card-item p-2.5 hover:border-accent-primary"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[11px] font-semibold text-text-primary">
-                          {card.jobNumber}
-                        </span>
-                        {card.customerWaiting ? <Badge tone="warning">Waiting</Badge> : null}
-                      </div>
-                      <div className="mt-1 font-sans text-[12px] text-text-primary">{card.vehicleDisplay}</div>
-                      <div className="mt-0.5 font-sans text-[11px] text-text-muted-2">
-                        {card.customerDisplayName}
-                      </div>
-                      {card.primaryMechanicName ? (
-                        <div className="mt-1.5 font-mono text-[10px] text-text-muted-3">
-                          {card.primaryMechanicName}
-                        </div>
-                      ) : null}
-                    </Link>
-                  ))
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      {columns && jobs.length > 0 && <section className="floor-panel floor-stage-panel" id="floor-status-board" data-testid="floor-board"><div className="floor-panel-heading"><h2>Jobs by stage</h2><div className="floor-heading-pair"><span className="floor-overline">UPDATED {displayTime(updatedAt.toISOString())}</span><button className="floor-refresh" onClick={load}>Refresh <span aria-hidden="true">↻</span></button></div></div><div className="floor-stage-board">{columns.map((column) => <div className="floor-stage" key={column.status} data-testid={`floor-column-${column.status}`}><div className="floor-stage-title"><span>{JOB_STATUS_LABELS[column.status] ?? column.status}</span><span>{column.cards.length}</span></div>{column.cards.length ? column.cards.map((card) => <Link className="floor-stage-card" key={card.jobId} to={`/jobs/${card.jobId}`} data-testid={`floor-card-${card.jobId}`}><div><strong>{card.jobNumber}</strong>{card.customerWaiting && <span className="floor-waiting">Waiting</span>}</div><b>{card.vehicleDisplay}</b><span>{card.customerDisplayName}</span>{card.primaryMechanicName && <small>{card.primaryMechanicName}</small>}</Link>) : <p className="floor-stage-empty">Empty</p>}</div>)}</div></section>}
     </div>
   );
 }

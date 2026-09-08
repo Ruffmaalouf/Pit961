@@ -1,0 +1,120 @@
+.job-cockpit { display:grid; grid-template-columns:236px minmax(0,1fr) 300px; gap:14px; align-items:start; color:#e8edef; }
+.job-panel { background:#101416; border:1px solid #1e2225; border-radius:12px; }
+.job-eyebrow { font-family:'IBM Plex Mono',monospace; font-size:9.5px; letter-spacing:.12em; color:#6f7a80; text-transform:uppercase; line-height:1.5; }
+.job-main,.job-right-column { display:flex; flex-direction:column; gap:14px; min-width:0; }
+.job-workflow { padding:15px 14px; position:sticky; top:70px; }
+.job-workflow-steps { margin:12px 0 0; list-style:none; padding:0; }
+.job-workflow-step { display:flex; gap:11px; min-height:53px; }
+.job-workflow-track { display:flex; flex-direction:column; align-items:center; width:14px; flex:0 0 14px; }
+.job-workflow-dot { width:12px; height:12px; border-radius:50%; border:1px solid #343d42; background:#151a1d; margin-top:3px; color:#101416; display:flex; align-items:center; justify-content:center; font-size:8px; }
+.job-workflow-track::after { content:''; width:1px; background:#242b2f; flex:1; margin:4px 0; }
+.job-workflow-step:last-child .job-workflow-track::after { display:none; }
+.job-step-label { font-size:13px; color:#69747a; }
+.job-step-time { font-family:'IBM Plex Mono',monospace; font-size:9.5px; color:#5f696e; margin-top:2px; }
+.job-workflow-step.is-reached .job-workflow-dot { background:#59a97a; border-color:#59a97a; }
+.job-workflow-step.is-reached .job-step-label { color:#aeb8bd; }
+.job-workflow-step.is-current .job-workflow-dot { background:#e2892f; border-color:#e2892f; box-shadow:0 0 0 4px #e2892f17; }
+.job-workflow-step.is-current .job-step-label { color:#e8edef; font-weight:600; }
+.job-workflow-step.is-current .job-step-time { color:#c98a2f; }
+.job-workflow-actions { margin-top:4px; display:flex; flex-wrap:wrap; gap:7px; }
+.job-transition { border-radius:8px; font-size:12px; font-weight:500; display:flex; align-items:center; justify-content:center; min-height:32px; padding:6px 10px; transition:background .15s,border-color .15s; }
+.job-transition-primary { background:#e2892f; color:#160e04; border:1px solid #e2892f; width:100%; min-height:36px; font-size:13px; font-weight:600; }
+.job-transition-primary:hover { background:#f0a458; }
+.job-transition-secondary { border:1px solid #262c30; background:#14181a; color:#8b959b; flex:1; font-size:10.5px; }
+.job-transition-secondary:hover { border-color:#61696e; color:#d9e0e4; }
+.job-transition:disabled { opacity:.6; cursor:wait; }
+.job-back-link { display:block; font-size:11.5px; color:#7c858c; text-align:center; margin-top:15px; }
+.job-back-link:hover { color:#e2892f; }
+.job-vehicle-header { padding:17px 18px; display:flex; justify-content:space-between; gap:18px; flex-wrap:wrap; }
+.job-identity { flex:1; min-width:200px; }
+.job-identity-title { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.job-identity-title h1 { font-size:22px; font-weight:600; letter-spacing:-.02em; line-height:1.2; }
+.job-promise { text-align:right; min-width:134px; }
+.job-promise-value { font-family:'IBM Plex Mono',monospace; font-size:26px; font-weight:600; margin-top:3px; color:#59a97a; line-height:1.2; }
+.job-promise.is-overdue .job-promise-value { color:#d1564c; }
+.job-promise-detail { font-size:11px; color:#7c858c; margin-top:3px; }
+.job-notes { padding:17px 18px; }
+.job-notes-grid { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+.job-note-text { margin-top:7px; font-size:14px; line-height:1.5; border-left:2px solid #e2892f; padding-left:11px; overflow-wrap:anywhere; }
+.job-note-diagnosis { border-color:#58a6c8; }
+.job-note-text.is-empty { font-size:12.5px; color:#6f7a80; }
+.job-intake-strip { margin-top:16px; padding-top:14px; border-top:1px solid #1c2124; display:flex; gap:12px; align-items:center; font-family:'IBM Plex Mono',monospace; font-size:10px; color:#8b959b; }
+.job-intake-source { margin-left:auto; color:#5f696e; text-transform:uppercase; }
+.job-right-column { position:sticky; top:70px; }
+.job-sidebar-panel { padding:15px 16px; }
+.job-panel-title { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+.job-panel-title h2 { font-size:13.5px; font-weight:600; }
+.job-role-tag { font-family:'IBM Plex Mono',monospace; font-size:9px; color:#c98a2f; background:#c98a2f12; border:1px solid #c98a2f30; border-radius:5px; padding:2px 6px; text-transform:uppercase; }
+.job-money-summary { margin-top:12px; display:flex; flex-direction:column; gap:8px; font-size:12.5px; }
+.job-money-summary div { display:flex; justify-content:space-between; gap:10px; }
+.job-money-summary dt { color:#7c858c; }
+.job-money-summary dd { font-family:'IBM Plex Mono',monospace; font-weight:600; }
+.job-money-balance { border-top:1px solid #1c2124; padding-top:9px; }
+.job-money-balance dd { font-size:19px; }
+.job-money-balance .is-approved { color:#59a97a; }
+.job-quote-link { margin-top:14px; display:flex; justify-content:center; gap:12px; padding:9px 10px; background:#e2892f; color:#160e04; border-radius:8px; font-size:12.5px; font-weight:600; }
+.job-quote-link:hover { background:#f0a458; }
+.job-quote-steps { list-style:none; padding:0; margin-top:16px; display:flex; flex-direction:column; gap:0; }
+.job-quote-steps li { display:flex; align-items:baseline; gap:10px; position:relative; padding-bottom:16px; font-size:12px; color:#727e84; }
+.job-quote-steps li:not(:last-child)::before { content:''; width:1px; background:#242b2f; position:absolute; left:4px; top:12px; bottom:0; }
+.job-quote-steps li:last-child { padding-bottom:0; }
+.job-quote-dot { width:9px; height:9px; border-radius:50%; border:1px solid #394247; flex:none; position:relative; top:1px; }
+.job-quote-steps time { margin-left:auto; font-family:'IBM Plex Mono',monospace; font-size:10px; color:#5f696e; }
+.job-quote-steps .is-done { color:#c8d0d4; }
+.job-quote-steps .is-done .job-quote-dot { border-color:#59a97a; background:#59a97a; }
+.job-quote-steps .is-pending { color:#e2892f; }
+.job-quote-steps .is-pending .job-quote-dot { background:#e2892f; border-color:#e2892f; }
+.job-quote-channel { margin-top:13px; padding-top:10px; border-top:1px solid #1c2124; color:#6c757a; font-size:11px; }
+.job-live-dot { width:6px; height:6px; background:#59a97a; border-radius:50%; box-shadow:0 0 0 3px #59a97a10; }
+.job-history { margin-top:12px; }
+.job-history-entry { display:flex; gap:10px; }
+.job-history-time { font-family:'IBM Plex Mono',monospace; font-size:10px; color:#5f696e; width:44px; flex:none; padding-top:2px; }
+.job-history-track { width:1px; flex:none; background:#1e2427; position:relative; margin:4px 0 0; }
+.job-history-track span { width:5px; height:5px; position:absolute; left:-2px; top:2px; background:#e2892f; border-radius:50%; }
+.job-history-text { flex:1; padding-bottom:14px; font-size:12.5px; line-height:1.45; color:#c8d0d4; overflow-wrap:anywhere; }
+.job-history-actor { font-family:'IBM Plex Mono',monospace; font-size:9px; color:#5f696e; margin-top:3px; }
+.job-muted-note { margin-top:12px; padding:13px; border:1px solid #1e2427; border-radius:9px; background:#0d1112; font-size:12.5px; color:#7c858c; line-height:1.5; }
+.job-estimate { overflow:hidden; scroll-margin-top:80px; padding:0 18px 16px; }
+.job-estimate-heading { margin:0 -18px; padding:14px 18px; border-bottom:1px solid #1c2124; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+.job-estimate-heading h2 { font-size:14px; font-weight:600; }
+.job-estimate-heading .job-eyebrow { display:block; margin-top:3px; font-size:9px; }
+.job-estimate-lines { margin:0 -18px; }
+.job-estimate-line { display:flex; gap:13px; align-items:center; padding:13px 18px; border-bottom:1px solid #1c2124; }
+.job-line-kind { min-width:43px; text-transform:uppercase; padding:3px 5px; border-radius:4px; background:#58a6c814; color:#58a6c8; font-family:'IBM Plex Mono',monospace; font-size:8px; text-align:center; letter-spacing:.03em; }
+.job-line-kind.is-part { color:#c98a2f; background:#c98a2f14; }
+.job-line-description { flex:1; min-width:0; font-size:13.5px; font-weight:500; }
+.job-line-description > div { overflow-wrap:anywhere; }
+.job-line-description > span { display:block; font-family:'IBM Plex Mono',monospace; font-size:9px; font-weight:400; color:#68747a; margin-top:3px; }
+.job-line-status { border:1px solid #34352b; color:#b8a76c; background:#b8a76c0b; padding:3px 6px; border-radius:5px; font-family:'IBM Plex Mono',monospace; font-size:8px; text-transform:uppercase; }
+.job-line-status.is-approved { color:#59a97a; border-color:#59a97a30; background:#59a97a10; }
+.job-line-prices { display:flex; gap:14px; justify-content:flex-end; font-family:'IBM Plex Mono',monospace; font-size:11.5px; }
+.job-line-prices > span { color:#6c757a; }
+.job-line-prices > strong { font-weight:500; }
+.job-estimate-totals { background:#0d1112; border:1px solid #1e2427; border-radius:9px; padding:13px 14px; }
+.job-estimate-totals > div > span:last-child { font-family:'IBM Plex Mono',monospace; }
+.job-customer-approval { border-top:1px solid #242b2f; padding:14px 0 0; }
+.job-estimate-empty { padding:26px 10px 14px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:9px; }
+.job-estimate-empty h3 { font-size:14px; font-weight:500; }
+.job-estimate-empty p { font-size:12px; color:#7c858c; max-width:300px; line-height:1.6; }
+.job-empty-line-icon { display:flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:9px; color:#c98a2f; border:1px dashed #c98a2f55; font-size:24px; margin-bottom:3px; }
+.job-items-editor { display:flex; flex-direction:column; gap:8px; }
+.job-item-editor-row,.job-item-editor-labels { display:grid; grid-template-columns:minmax(100px,1fr) 54px 68px 68px 30px; gap:6px; align-items:center; }
+.job-item-editor-labels { font-family:'IBM Plex Mono',monospace; text-transform:uppercase; color:#6f7a80; font-size:8px; letter-spacing:.06em; }
+.job-intake-page { max-width:1100px; }
+.job-intake-title { display:flex; justify-content:space-between; align-items:center; padding-bottom:16px; border-bottom:1px solid #242b2f; }
+.job-intake-title h1 { font-size:22px; font-weight:600; letter-spacing:-.02em; }
+.job-intake-title p { font-family:'IBM Plex Mono',monospace; font-size:10px; letter-spacing:.06em; text-transform:uppercase; color:#6c757a; margin-top:5px; }
+.job-intake-layout { display:grid; grid-template-columns:minmax(0,1fr) 270px; gap:18px; align-items:start; margin-top:18px; }
+.job-intake-form { display:flex; flex-direction:column; gap:14px; min-width:0; }
+.job-intake-form .job-panel { padding:18px; }
+.job-intake-form .job-panel > .job-eyebrow { display:flex; align-items:center; gap:9px; margin-bottom:14px; }
+.job-intake-form .job-panel > .job-eyebrow b { width:22px; height:22px; border:1px solid #343228; color:#e2892f; border-radius:6px; display:flex; align-items:center; justify-content:center; font-size:9px; font-weight:500; }
+.job-intake-summary { position:sticky; top:70px; padding:17px; }
+.job-intake-summary h2 { font-size:13.5px; font-weight:600; }
+.job-intake-summary dl { display:flex; flex-direction:column; margin-top:14px; gap:14px; }
+.job-intake-summary dt { font-family:'IBM Plex Mono',monospace; font-size:9px; letter-spacing:.1em; text-transform:uppercase; color:#69747a; margin-bottom:4px; }
+.job-intake-summary dd { font-size:13px; line-height:1.5; color:#c8d0d4; overflow-wrap:anywhere; }
+.job-intake-summary-footer { border-top:1px solid #242b2f; margin-top:18px; padding-top:13px; font-size:11.5px; line-height:1.6; color:#7c858c; }
+@media(max-width:1350px) { .job-cockpit { grid-template-columns:195px minmax(0,1fr) 250px; gap:12px; } .job-line-prices > span { display:none; } .job-line-status { display:none; } .job-identity-title h1 { font-size:20px; } }
+@media(max-width:1100px) { .job-cockpit { grid-template-columns:180px minmax(0,1fr); } .job-right-column { grid-column:2; position:static; display:grid; grid-template-columns:1fr 1fr; } .job-right-column > section:last-child { grid-column:1 / -1; } .job-intake-layout { grid-template-columns:minmax(0,1fr) 230px; } }
+@media(max-width:760px) { .job-cockpit { display:flex; flex-direction:column; } .job-cockpit > * { width:100%; } .job-workflow { position:static; } .job-workflow-steps { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px 6px; } .job-workflow-step { min-height:45px; gap:7px; } .job-workflow-track::after { display:none; } .job-step-label { font-size:10px; } .job-step-time { font-size:8px; } .job-transition-primary { width:auto; flex:2; } .job-back-link { display:none; } .job-notes-grid { grid-template-columns:1fr; } .job-promise { text-align:left; } .job-right-column { display:flex; } .job-line-kind { min-width:34px; font-size:7px; } .job-estimate-line { gap:8px; } .job-line-description { font-size:12px; } .job-item-editor-row,.job-item-editor-labels { grid-template-columns:minmax(80px,1fr) 42px 52px 52px 26px; gap:4px; } .job-item-editor-row input { padding-left:5px; padding-right:5px; font-size:11px; } .job-intake-layout { grid-template-columns:1fr; } .job-intake-summary { position:static; } }

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FieldError } from '@/components/ui/field-error';
@@ -22,6 +22,7 @@ import {
   validateJobIntakeForm,
   type JobIntakeFormErrors,
 } from '@/validation/jobForm';
+import './jobs.css';
 
 /**
  * Real Create Job workflow: select-or-create Customer, select-or-create
@@ -155,16 +156,18 @@ export function JobIntakePage() {
   }
 
   return (
-    <div className="max-w-[640px]">
-      <h1 className="font-sans text-[21px] font-semibold text-text-primary">Check in vehicle</h1>
-      <p className="mt-1 font-sans text-[12.5px] text-text-muted-1">
-        Select the customer and vehicle, then create the job.
-      </p>
+    <div className="job-intake-page">
+      <header className="job-intake-title">
+        <div><h1>Check in vehicle</h1><p>Customer → vehicle → work order</p></div>
+        <Link to="/floor" className="text-[12px] text-text-muted-1 hover:text-accent-primary">← Back to floor</Link>
+      </header>
 
-      <form onSubmit={handleSubmit} noValidate aria-busy={isSubmitting} className="mt-5 flex flex-col gap-4" data-testid="job-intake-form">
+      <div className="job-intake-layout">
+      <form onSubmit={handleSubmit} noValidate aria-busy={isSubmitting} className="job-intake-form" data-testid="job-intake-form">
         {formError ? <FormErrorBanner message={formError} /> : null}
 
-        <div className="rounded-panel border border-border-subtle bg-surface-card p-4">
+        <div className="job-panel">
+          <div className="job-eyebrow"><b>01</b> Customer details</div>
           <Label>Customer</Label>
           {selectedCustomer ? (
             <div className="flex items-center justify-between rounded-control border border-border bg-surface-input px-3 py-2.5" data-testid="selected-customer">
@@ -211,7 +214,8 @@ export function JobIntakePage() {
         </div>
 
         {selectedCustomer ? (
-          <div className="rounded-panel border border-border-subtle bg-surface-card p-4">
+          <div className="job-panel">
+            <div className="job-eyebrow"><b>02</b> Vehicle on arrival</div>
             <Label>Vehicle</Label>
             {vehicles === null ? (
               <div className="flex items-center gap-2 text-text-muted-2">
@@ -245,7 +249,8 @@ export function JobIntakePage() {
           </div>
         ) : null}
 
-        <div className="rounded-panel border border-border-subtle bg-surface-card p-4">
+        <div className="job-panel">
+          <div className="job-eyebrow"><b>03</b> Work &amp; promise</div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label htmlFor={mileageId}>Mileage at intake</Label>
@@ -332,6 +337,18 @@ export function JobIntakePage() {
           </Button>
         </div>
       </form>
+
+      <aside className="job-panel job-intake-summary" aria-label="Intake summary">
+        <h2>At the counter</h2>
+        <dl>
+          <div><dt>Customer</dt><dd>{selectedCustomer ? `${selectedCustomer.firstName} ${selectedCustomer.lastName ?? ''}` : 'Select a customer'}{selectedCustomer ? <div className="text-[11.5px] text-text-muted-2">{selectedCustomer.phone}</div> : null}</dd></div>
+          <div><dt>Vehicle</dt><dd>{(() => { const vehicle = vehicles?.find((item) => item.id === selectedVehicleId); return vehicle ? `${vehicle.make} ${vehicle.model} · ${vehicle.plateNumber}` : 'Select a vehicle'; })()}</dd></div>
+          <div><dt>Promised by</dt><dd>{values.promisedAt ? new Date(values.promisedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Not set'}</dd></div>
+          <div><dt>Visit</dt><dd>{[values.customerWaiting ? 'Customer waiting' : 'Drop-off', values.overnight ? 'Overnight' : null, values.isWarrantyReturn ? 'Warranty return' : null].filter(Boolean).join(' · ')}</dd></div>
+        </dl>
+        <p className="job-intake-summary-footer">The new work order will appear on your floor as <span className="text-accent-primary">Checked In</span>.</p>
+      </aside>
+      </div>
 
       <CustomerFormModal
         open={isNewCustomerOpen}

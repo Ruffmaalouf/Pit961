@@ -106,7 +106,7 @@ test.describe('Milestone 1 — real Customer -> Vehicle -> Job -> Floor journey'
     // Playwright's strict mode once the crumb has rendered.
     const jobDetail = page.getByTestId('job-detail');
     await expect(jobDetail.getByText(createdJob.jobNumber)).toBeVisible();
-    await expect(jobDetail.getByText('Checked In')).toBeVisible();
+    await expect(jobDetail.getByTestId('job-current-status')).toHaveText('Checked In');
 
     // --- Floor: the job is really there, no seeded/fake data -----------
     await page.getByTestId('nav-item-floor').click();
@@ -131,7 +131,7 @@ test.describe('Milestone 1 — real Customer -> Vehicle -> Job -> Floor journey'
     await page.getByTestId('transition-estimate_pending').click();
     const transitionResult = await transitionResponse;
     expect(transitionResult.status()).toBeLessThan(300);
-    await expect(page.getByText('Estimate Pending')).toBeVisible();
+    await expect(page.getByTestId('job-current-status')).toHaveText('Estimate Pending');
 
     // --- The board reflects the transition ------------------------------
     await page.getByTestId('nav-item-floor').click();

@@ -39,6 +39,7 @@ dist/
 
 # Vite
 *.local
+.vite/
 
 # Coverage
 coverage/

@@ -6,10 +6,12 @@ import { Spinner } from '@/components/ui/spinner';
 import { CustomerFormModal } from '@/features/customers/CustomerFormModal';
 import * as customersApi from '@/features/customers/api';
 import { VehicleFormModal } from '@/features/vehicles/VehicleFormModal';
+import * as vehiclesApi from '@/features/vehicles/api';
 import { useCrumb } from '@/hooks/useCrumb';
 import { ApiError } from '@/services/apiClient';
 import { useAuthStore } from '@/stores/authStore';
 import { JOB_STATUS_LABELS, type CustomerDetailResponse, type VehicleDto } from '@/types/api';
+import './customers.css';
 
 /** Owner/manager only — mirrors CustomerManagementService.SoftDeleteAllowedRoles server-side. */
 const SOFT_DELETE_ROLES = new Set(['owner', 'manager']);
@@ -26,6 +28,7 @@ export function CustomerDetailPage() {
   const [isAddVehicleOpen, setIsAddVehicleOpen] = useState(false);
   const [editingVehicle, setEditingVehicle] = useState<VehicleDto | undefined>(undefined);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [loadingVehicleId, setLoadingVehicleId] = useState<string | null>(null);
 
   useCrumb(detail ? `${detail.customer.firstName} ${detail.customer.lastName ?? ''}`.trim().toUpperCase() : 'CUSTOMER');
 
@@ -59,6 +62,18 @@ export function CustomerDetailPage() {
     } catch (err) {
       setError(err instanceof ApiError ? err.title : 'Something went wrong. Please try again.');
       setIsDeleting(false);
+    }
+  }
+
+  async function handleEditVehicle(vehicleId: string) {
+    setLoadingVehicleId(vehicleId);
+    try {
+      setEditingVehicle(await vehiclesApi.getVehicle(vehicleId));
+      setIsAddVehicleOpen(true);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.title : 'Could not load this vehicle. Please try again.');
+    } finally {
+      setLoadingVehicleId(null);
     }
   }
 
@@ -97,37 +112,34 @@ export function CustomerDetailPage() {
   const canDelete = role ? SOFT_DELETE_ROLES.has(role) : false;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="customer-page customer-detail-page">
+      <Link to="/customers" className="customer-back">← CUSTOMERS &amp; VEHICLES</Link>
       {error ? (
         <div className="rounded-control border border-status-critical bg-[var(--status-critical-soft)] px-[14px] py-[10px] font-sans text-[12.5px] font-medium text-status-critical">
           {error}
         </div>
       ) : null}
 
-      <div className="rounded-panel border border-border-subtle bg-surface-card p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="flex h-[52px] w-[52px] flex-none items-center justify-center rounded-full border border-border-subtle bg-surface-card-item font-sans text-[16px] font-semibold text-text-primary">
-              {(customer.firstName[0] ?? '') + (customer.lastName?.[0] ?? '')}
+      <div className="customer-detail-header">
+          <div className="customer-detail-identity">
+            <div className="customer-avatar customer-detail-avatar">
+              {((customer.firstName[0] ?? '') + (customer.lastName?.[0] ?? '')).toUpperCase()}
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h1 className="font-sans text-[19px] font-semibold text-text-primary">
+                <h1>
                   {customer.firstName} {customer.lastName ?? ''}
                 </h1>
                 {customer.isFleet ? <Badge tone="accent">Fleet</Badge> : null}
               </div>
-              <div className="mt-1 font-sans text-[12.5px] text-text-muted-1">
+              <div className="customer-detail-contact">
                 {customer.phone}
                 {customer.email ? ` · ${customer.email}` : ''}
                 {customer.whatsapp ? ` · WhatsApp ${customer.whatsapp}` : ''}
               </div>
-              {customer.notes ? (
-                <div className="mt-2 max-w-[52ch] font-sans text-[12.5px] text-text-muted-2">{customer.notes}</div>
-              ) : null}
             </div>
           </div>
-          <div className="flex flex-none gap-2">
+          <div className="customer-detail-actions">
             <Button variant="outline" size="sm" onClick={() => setIsEditOpen(true)} data-testid="edit-customer-button">
               Edit
             </Button>
@@ -143,33 +155,36 @@ export function CustomerDetailPage() {
               </Button>
             ) : null}
           </div>
-        </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-1 overflow-hidden rounded-panel border border-border-subtle bg-border-subtle">
-        <div className="bg-surface-card p-3.5">
-          <div className="font-mono text-[9.5px] tracking-wide text-text-muted-3">TOTAL INVOICED</div>
-          <div className="mt-1.5 font-mono text-[16px] font-semibold text-text-primary">
+      <div className="customer-kpis" aria-label="Customer account overview">
+        <div className="customer-kpi">
+          <span>VEHICLES</span><strong>{vehicles.length}</strong><small>{jobsHistory.totalJobCount} jobs on file</small>
+        </div>
+        <div className="customer-kpi">
+          <span>TOTAL INVOICED</span>
+          <strong>
             {balanceSummary.currency} {balanceSummary.totalInvoiced.toFixed(2)}
-          </div>
+          </strong><small>recorded invoices</small>
         </div>
-        <div className="bg-surface-card p-3.5">
-          <div className="font-mono text-[9.5px] tracking-wide text-text-muted-3">TOTAL PAID</div>
-          <div className="mt-1.5 font-mono text-[16px] font-semibold text-status-success">
+        <div className="customer-kpi customer-kpi-green">
+          <span>TOTAL PAID</span>
+          <strong>
             {balanceSummary.currency} {balanceSummary.totalPaid.toFixed(2)}
-          </div>
+          </strong><small>recorded payments</small>
         </div>
-        <div className="bg-surface-card p-3.5">
-          <div className="font-mono text-[9.5px] tracking-wide text-text-muted-3">OUTSTANDING</div>
-          <div className="mt-1.5 font-mono text-[16px] font-semibold text-status-warning">
+        <div className="customer-kpi customer-kpi-amber">
+          <span>OUTSTANDING</span>
+          <strong>
             {balanceSummary.currency} {balanceSummary.outstandingBalance.toFixed(2)}
-          </div>
+          </strong><small>recorded balance due</small>
         </div>
       </div>
 
-      <div className="rounded-panel border border-border-subtle bg-surface-card">
-        <div className="flex items-center justify-between border-b border-border-subtle px-[17px] py-[13px]">
-          <div className="font-sans text-[14px] font-semibold text-text-primary">Vehicles</div>
+      <div className="customer-detail-body">
+      <div className="customer-panel">
+        <div className="customer-panel-heading">
+          <h2>Vehicles <small> / {vehicles.length} registered</small></h2>
           <Button
             size="sm"
             variant="outline"
@@ -187,17 +202,27 @@ export function CustomerDetailPage() {
             No vehicles on file yet.
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-3 p-4">
+          <div>
             {vehicles.map((vehicle) => (
               <div
                 key={vehicle.id}
                 data-testid={`vehicle-card-${vehicle.id}`}
-                className="rounded-control border border-border-subtle bg-surface-card-item p-3.5"
+                className="customer-vehicle-row"
               >
-                <div className="flex items-center justify-between">
-                  <div className="font-sans text-[13.5px] font-semibold text-text-primary">
+                <div>
+                  <div className="customer-vehicle-name">
                     {vehicle.make} {vehicle.model} {vehicle.year ? `· ${vehicle.year}` : ''}
                   </div>
+                  <div className="customer-vehicle-meta">
+                    <span className="customer-plate">{vehicle.plateNumber}</span> {vehicle.plateCountry}
+                    {vehicle.currentMileage != null ? ` · ${vehicle.currentMileage.toLocaleString()} km` : ''}
+                  </div>
+                </div>
+                <div className="customer-vehicle-actions">
+                  <Button size="sm" variant="ghost" disabled={loadingVehicleId !== null}
+                    onClick={() => void handleEditVehicle(vehicle.id)} data-testid={`edit-vehicle-${vehicle.id}`}>
+                    {loadingVehicleId === vehicle.id ? <Spinner /> : 'Edit'}
+                  </Button>
                   <Link
                     to={`/jobs/new?customerId=${customer.id}&vehicleId=${vehicle.id}`}
                     className="font-sans text-[12px] font-semibold text-accent-primary"
@@ -206,19 +231,15 @@ export function CustomerDetailPage() {
                     New job
                   </Link>
                 </div>
-                <div className="mt-1.5 font-mono text-[11px] text-text-muted-2">
-                  {vehicle.plateNumber} · {vehicle.plateCountry}
-                  {vehicle.currentMileage != null ? ` · ${vehicle.currentMileage.toLocaleString()} km` : ''}
-                </div>
               </div>
             ))}
           </div>
         )}
       </div>
 
-      <div className="rounded-panel border border-border-subtle bg-surface-card">
-        <div className="border-b border-border-subtle px-[17px] py-[13px]">
-          <div className="font-sans text-[14px] font-semibold text-text-primary">Job history</div>
+      <div className="customer-panel">
+        <div className="customer-panel-heading">
+          <h2>Job history</h2><small>{jobsHistory.totalJobCount} jobs</small>
         </div>
         {jobsHistory.recentJobs.length === 0 ? (
           <div className="p-8 text-center font-sans text-[13px] text-text-muted-1" data-testid="jobs-history-empty">
@@ -229,17 +250,20 @@ export function CustomerDetailPage() {
             <Link
               key={job.jobId}
               to={`/jobs/${job.jobId}`}
-              className="flex items-center gap-3.5 border-b border-border-subtle px-[17px] py-[12px] last:border-b-0 hover:bg-surface-card-item"
+              className="customer-history-row"
             >
-              <div className="w-[110px] flex-none font-mono text-[11px] text-text-muted-2">{job.jobNumber}</div>
-              <div className="flex-1 font-sans text-[12.5px] text-text-primary">{job.vehiclePlate ?? '—'}</div>
-              <div className="flex-none font-mono text-[10.5px] uppercase tracking-wide text-text-muted-2">
+              <div className="customer-history-number">{job.jobNumber}</div>
+              <div className="customer-history-vehicle">{job.vehiclePlate ?? '—'}<span className="customer-history-date">{new Date(job.openedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</span></div>
+              <div className="customer-history-status">
                 {JOB_STATUS_LABELS[job.status] ?? job.status}
               </div>
             </Link>
           ))
         )}
+        {jobsHistory.moreAvailable ? <p className="px-4 py-3 text-[11px] text-text-muted-3">Showing the {jobsHistory.recentJobs.length} most recent jobs.</p> : null}
       </div>
+      </div>
+      {customer.notes ? <section className="customer-panel customer-detail-notes"><h2>CUSTOMER NOTES</h2><p>{customer.notes}</p></section> : null}
 
       <CustomerFormModal
         open={isEditOpen}

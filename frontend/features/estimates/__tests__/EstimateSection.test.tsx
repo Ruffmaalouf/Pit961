@@ -82,6 +82,19 @@ afterEach(() => {
 });
 
 describe('EstimateSection', () => {
+  it('keeps the technician work list visible without financial values or quote controls', async () => {
+    setRole('mechanic');
+    mockedList.mockResolvedValue([makeEstimate()]);
+    render(<EstimateSection jobId="j-1" />);
+
+    expect(await screen.findByText('Brake pads × 2')).toBeInTheDocument();
+    expect(screen.queryByText(/\$\d/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('estimate-totals')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('edit-items')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('apply-discount')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('submit-for-approval')).not.toBeInTheDocument();
+  });
+
   it('shows a loading state while fetching', () => {
     mockedList.mockReturnValue(new Promise(() => {}));
     render(<EstimateSection jobId="j-1" />);

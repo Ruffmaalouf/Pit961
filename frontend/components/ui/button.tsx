@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils';
  * No destructive/danger variant — not needed for WP-8.
  */
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap font-sans font-semibold transition-colors ' +
+  'pit-button inline-flex items-center justify-center gap-2 whitespace-nowrap font-sans font-semibold transition-colors ' +
     'focus-visible:outline-none focus-visible:ring-0 focus-visible:shadow-focus-accent ' +
     'disabled:pointer-events-none disabled:opacity-60',
   {
@@ -46,6 +46,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       <Comp
         ref={ref}
         type={asChild ? undefined : (type ?? 'button')}
+        data-variant={variant ?? 'primary'}
         className={cn(buttonVariants({ variant, size }), className)}
         {...props}
       />

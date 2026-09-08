@@ -8,15 +8,39 @@ import { EstimateSection } from '@/features/estimates/EstimateSection';
 import * as jobsApi from '@/features/jobs/api';
 import { useCrumb } from '@/hooks/useCrumb';
 import { ApiError } from '@/services/apiClient';
+import { useAuthStore } from '@/stores/authStore';
 import {
   JOB_STATUS_LABELS,
   JOB_STATUS_UX_TRANSITIONS,
   type CustomerDetailResponse,
   type JobDto,
   type JobHistoryEntryDto,
+  type EstimateDto,
 } from '@/types/api';
+import './jobs.css';
 
 const CLOSED_SET = new Set(['closed', 'cancelled', 'deleted']);
+const WORKFLOW = [
+  ['checked_in', 'Check-in'], ['estimate_pending', 'Estimate preparation'],
+  ['awaiting_approval', 'Approval decision'], ['approved', 'Work authorized'],
+  ['in_progress', 'Repair in progress'], ['completed', 'Work completed'],
+  ['invoiced', 'Invoice'], ['closed', 'Handover'],
+];
+
+function clockTime(value: string) {
+  return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function promiseTime(promisedAt: string | null, now: number) {
+  if (!promisedAt) return { value: '—', detail: 'No promise time set', overdue: false };
+  const minutes = Math.ceil((new Date(promisedAt).getTime() - now) / 60000);
+  const absolute = Math.abs(minutes);
+  return {
+    value: `${Math.floor(absolute / 60)}h ${absolute % 60}m`,
+    detail: `${minutes < 0 ? 'overdue · ' : 'due '}${new Date(promisedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`,
+    overdue: minutes < 0,
+  };
+}
 
 function statusTone(status: string): 'neutral' | 'accent' | 'success' | 'warning' | 'critical' {
   if (status === 'cancelled' || status === 'deleted') return 'critical';
@@ -41,6 +65,15 @@ export function JobDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   const [pendingTransition, setPendingTransition] = useState<string | null>(null);
+  const [estimate, setEstimate] = useState<EstimateDto | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const role = useAuthStore((state) => state.user?.role);
+  const showMoney = role !== 'mechanic';
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useCrumb(job ? `${job.jobNumber} · ${vehicle ? `${vehicle.make} ${vehicle.model}`.toUpperCase() : ''}` : 'JOB');
 
@@ -142,14 +175,29 @@ export function JobDetailPage() {
 
   const allowedTransitions = JOB_STATUS_UX_TRANSITIONS[job.status] ?? [];
   const isTerminal = CLOSED_SET.has(job.status);
+  const currentStep = WORKFLOW.findIndex(([status]) => status === job.status);
+  const promise = promiseTime(job.promisedAt, now);
+  const primaryTransition = allowedTransitions.find((status) => !CLOSED_SET.has(status) || status === 'closed');
+  const secondaryTransitions = allowedTransitions.filter((status) => status !== primaryTransition);
 
   return (
-    <div className="grid grid-cols-[220px_1fr_280px] items-start gap-3.5" data-testid="job-detail">
-      <div className="sticky top-[70px] rounded-panel border border-border-subtle bg-surface-card p-4">
-        <div className="font-mono text-[9.5px] tracking-wide text-text-muted-3">STATUS</div>
-        <Badge tone={statusTone(job.status)} className="mt-2">
-          {JOB_STATUS_LABELS[job.status] ?? job.status}
-        </Badge>
+    <div className="job-cockpit" data-testid="job-detail">
+      <aside className="job-panel job-workflow">
+        <div className="job-eyebrow">Workflow</div>
+        <ol className="job-workflow-steps" aria-label="Job workflow">
+          {WORKFLOW.map(([status, label], index) => {
+            const isCurrent = status === job.status;
+            const reached = currentStep >= index;
+            const stamp = status === 'checked_in' ? clockTime(job.createdAt)
+              : isCurrent ? clockTime(job.updatedAt) : reached ? 'Earlier stage' : '—';
+            return (
+              <li key={status} className={`job-workflow-step ${isCurrent ? 'is-current' : reached ? 'is-reached' : ''}`} aria-current={isCurrent ? 'step' : undefined}>
+                <span className="job-workflow-track"><span className="job-workflow-dot">{reached && !isCurrent ? '✓' : ''}</span></span>
+                <div><div className="job-step-label">{label}</div><div className="job-step-time">{stamp}</div></div>
+              </li>
+            );
+          })}
+        </ol>
 
         {conflictNotice ? (
           <div role="status" data-testid="conflict-notice" className="mt-3 rounded-control border border-status-warning bg-[var(--status-warning-soft)] px-2.5 py-2 font-sans text-[11.5px] text-status-warning">
@@ -160,38 +208,41 @@ export function JobDetailPage() {
         {isTerminal ? (
           <p className="mt-3 font-sans text-[12px] text-text-muted-2">No further actions — this job is closed.</p>
         ) : (
-          <div className="mt-3 flex flex-col gap-1.5">
-            {allowedTransitions.map((target) => (
+          <div className="job-workflow-actions">
+            {[primaryTransition, ...secondaryTransitions].filter((target): target is string => Boolean(target)).map((target) => (
               <button
                 key={target}
                 type="button"
                 disabled={Boolean(pendingTransition)}
                 onClick={() => handleTransition(target)}
                 data-testid={`transition-${target}`}
-                className="flex h-9 items-center justify-center rounded-control border border-border bg-surface-input font-sans text-[12.5px] font-semibold text-text-primary hover:border-accent-primary disabled:opacity-60"
+                className={`job-transition ${target === primaryTransition ? 'job-transition-primary' : 'job-transition-secondary'}`}
               >
                 {pendingTransition === target ? <Spinner /> : `Move to ${JOB_STATUS_LABELS[target] ?? target}`}
               </button>
             ))}
           </div>
         )}
-      </div>
+        <Link to="/floor" className="job-back-link">← Back to floor</Link>
+      </aside>
 
-      <div className="flex min-w-0 flex-col gap-3.5">
+      <div className="job-main">
         {error ? (
           <div className="rounded-control border border-status-critical bg-[var(--status-critical-soft)] px-[14px] py-[10px] font-sans text-[12.5px] font-medium text-status-critical">
             {error}
           </div>
         ) : null}
 
-        <div className="rounded-panel border border-border-subtle bg-surface-card p-[17px]">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="font-sans text-[20px] font-semibold text-text-primary">
+        <section className="job-panel job-vehicle-header">
+          <div className="job-identity">
+          <div className="job-identity-title">
+            <h1>
               {vehicle ? `${vehicle.make} ${vehicle.model}` : 'Vehicle'}
             </h1>
             <span className="rounded-control border border-border-subtle bg-surface-card-item px-[7px] py-[3px] font-mono text-[11px] text-text-muted-1">
               {job.jobNumber}
             </span>
+            <Badge data-testid="job-current-status" tone={statusTone(job.status)}>{JOB_STATUS_LABELS[job.status] ?? job.status}</Badge>
           </div>
           <div className="mt-2 flex flex-wrap gap-4 font-sans text-[12.5px] text-text-muted-1">
             {vehicle ? (
@@ -206,59 +257,84 @@ export function JobDetailPage() {
                 {customer.firstName} {customer.lastName ?? ''} · {customer.phone}
               </Link>
             ) : null}
-            {job.promisedAt ? <span>Promised {new Date(job.promisedAt).toLocaleString()}</span> : null}
             {job.customerWaiting ? <Badge tone="warning">Waiting</Badge> : null}
             {job.overnight ? <Badge tone="neutral">Overnight</Badge> : null}
             {job.isWarrantyReturn ? <Badge tone="accent">Warranty</Badge> : null}
           </div>
-        </div>
-
-        {job.customerComplaint || job.advisorNotes ? (
-          <div className="rounded-panel border border-border-subtle bg-surface-card p-[17px]">
-            <div className="grid grid-cols-2 gap-4">
-              {job.customerComplaint ? (
-                <div>
-                  <div className="font-mono text-[9.5px] tracking-wide text-text-muted-3">COMPLAINT</div>
-                  <div className="mt-1.5 border-l-2 border-accent-primary pl-2.5 font-sans text-[14px] leading-relaxed text-text-primary">
-                    {job.customerComplaint}
-                  </div>
-                </div>
-              ) : null}
-              {job.advisorNotes ? (
-                <div>
-                  <div className="font-mono text-[9.5px] tracking-wide text-text-muted-3">ADVISOR NOTES</div>
-                  <div className="mt-1.5 border-l-2 border-[#58a6c8] pl-2.5 font-sans text-[14px] leading-relaxed text-text-primary">
-                    {job.advisorNotes}
-                  </div>
-                </div>
-              ) : null}
-            </div>
           </div>
-        ) : null}
+          <div className={`job-promise ${promise.overdue && !isTerminal ? 'is-overdue' : ''}`}>
+            <div className="job-eyebrow">{isTerminal ? 'Promise time' : 'Time to promise'}</div>
+            <div className="job-promise-value">{isTerminal ? (job.promisedAt ? clockTime(job.promisedAt) : '—') : promise.value}</div>
+            <div className="job-promise-detail">{isTerminal ? 'Job no longer active' : promise.detail}</div>
+          </div>
+        </section>
 
-        <EstimateSection jobId={job.id} />
+          <section className="job-panel job-notes">
+            <div className="job-notes-grid">
+                <div>
+                  <div className="job-eyebrow">Customer complaint</div>
+                  <div className={`job-note-text ${!job.customerComplaint ? 'is-empty' : ''}`}>
+                    {job.customerComplaint || 'No complaint recorded.'}
+                  </div>
+                </div>
+                <div>
+                  <div className="job-eyebrow">Advisor notes</div>
+                  <div className={`job-note-text job-note-diagnosis ${!job.advisorNotes ? 'is-empty' : ''}`}>
+                    {job.advisorNotes || 'No advisor notes recorded.'}
+                  </div>
+                </div>
+            </div>
+            <div className="job-intake-strip"><span className="job-eyebrow">Checked in</span><span>{new Date(job.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span><span className="job-intake-source">{job.source.replaceAll('_', ' ')}</span></div>
+          </section>
+
+        <EstimateSection jobId={job.id} onEstimateChange={setEstimate} />
       </div>
 
-      <div className="sticky top-[70px] rounded-panel border border-border-subtle bg-surface-card p-4">
-        <div className="font-sans text-[13.5px] font-semibold text-text-primary">Live feed</div>
-        <div className="mt-3 flex flex-col gap-3" data-testid="job-history-feed">
+      <aside className="job-right-column">
+        <section className="job-panel job-sidebar-panel">
+          <div className="job-panel-title"><h2>Money</h2><span className="job-role-tag">{role || 'Garage'}</span></div>
+          {showMoney ? <>
+            <dl className="job-money-summary">
+              <div><dt>Estimate total</dt><dd>{estimate ? `$${estimate.total.toFixed(2)}` : '—'}</dd></div>
+              <div><dt>Discount</dt><dd>{estimate ? `$${estimate.discountAmount.toFixed(2)}` : '—'}</dd></div>
+              <div className="job-money-balance"><dt>Customer approved</dt><dd className={estimate?.status === 'approved' ? 'is-approved' : ''}>{estimate?.status === 'approved' ? `$${estimate.total.toFixed(2)}` : '—'}</dd></div>
+            </dl>
+            <a className="job-quote-link" href="#job-estimate">{estimate ? 'View estimate & approval' : 'Prepare an estimate'} <span>↗</span></a>
+          </> : <p className="job-muted-note">Prices and margins are hidden for technicians.</p>}
+        </section>
+
+        <section className="job-panel job-sidebar-panel">
+          <div className="job-panel-title"><h2>Quote progress</h2>{estimate ? <span className="job-eyebrow">Rev {estimate.revisionNumber}</span> : null}</div>
+          <ol className="job-quote-steps">
+            <li className={estimate ? 'is-done' : ''}><span className="job-quote-dot"/><span>Estimate prepared</span><time>{estimate ? clockTime(estimate.createdAt) : '—'}</time></li>
+            <li className={estimate?.sentAt ? 'is-done' : estimate?.status === 'pending_owner_approval' ? 'is-pending' : ''}><span className="job-quote-dot"/><span>{estimate?.status === 'pending_owner_approval' ? 'Owner approval needed' : 'Sent to customer'}</span><time>{estimate?.sentAt ? clockTime(estimate.sentAt) : '—'}</time></li>
+            <li className={estimate?.approvedAt ? 'is-done' : ''}><span className="job-quote-dot"/><span>Customer decision</span><time>{estimate?.approvedAt ? clockTime(estimate.approvedAt) : '—'}</time></li>
+          </ol>
+          {estimate?.approvalMethod ? <div className="job-quote-channel">Recorded via {estimate.approvalMethod.replaceAll('_', ' ')}</div> : null}
+        </section>
+
+        <section className="job-panel job-sidebar-panel">
+        <div className="job-panel-title"><h2>Live feed</h2><span className="job-live-dot" title="Recorded job activity" /></div>
+        <div className="job-history" data-testid="job-history-feed">
           {history.length === 0 ? (
             <p className="font-sans text-[12px] text-text-muted-2">No history yet.</p>
           ) : (
             history.map((entry) => (
-              <div key={entry.id} className="flex gap-2.5">
-                <div className="w-[62px] flex-none font-mono text-[10px] text-text-muted-3">
-                  {new Date(entry.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              <div key={entry.id} className="job-history-entry">
+                <div className="job-history-time" title={new Date(entry.createdAt).toLocaleString()}>
+                  {clockTime(entry.createdAt)}
                 </div>
-                <div className="flex-1 font-sans text-[12.5px] leading-snug text-text-primary">
+                <div className="job-history-track"><span /></div>
+                <div className="job-history-text">
                   {entry.summary}
-                  <div className="font-mono text-[10px] text-text-muted-3">{entry.actorName}</div>
+                  <div className="job-history-actor">{entry.actorName}</div>
                 </div>
               </div>
             ))
           )}
         </div>
-      </div>
+        </section>
+      </aside>
     </div>
   );
 }

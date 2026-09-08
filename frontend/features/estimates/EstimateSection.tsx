@@ -58,7 +58,7 @@ function estimateTone(status: string): 'neutral' | 'accent' | 'success' | 'warni
  * is a visually distinct amber banner + a separate action, never the same
  * control as the discount step.
  */
-export function EstimateSection({ jobId }: { jobId: string }) {
+export function EstimateSection({ jobId, onEstimateChange }: { jobId: string; onEstimateChange?: (estimate: EstimateDto | null) => void }) {
   const role = useAuthStore((s) => s.user?.role);
   const isOwner = role === 'owner';
 
@@ -92,6 +92,10 @@ export function EstimateSection({ jobId }: { jobId: string }) {
 
   const active = revisions?.find((r) => r.status !== 'superseded') ?? null;
   const superseded = (revisions ?? []).filter((r) => r.status === 'superseded');
+
+  useEffect(() => {
+    onEstimateChange?.(active);
+  }, [active, onEstimateChange]);
 
   async function handleStartCreate() {
     setDraftItems([emptyItem(0)]);
@@ -257,10 +261,21 @@ export function EstimateSection({ jobId }: { jobId: string }) {
     );
   }
 
+  // The prototype's technician view contains work and part descriptions,
+  // while financial values and quote controls belong to the office view.
+  if (role === 'mechanic') {
+    return (
+      <section id="job-estimate" className="job-panel job-estimate" data-testid="estimate-section">
+        <div className="job-estimate-heading"><h2>Work &amp; parts</h2>{active ? <Badge tone={estimateTone(active.status)}>{ESTIMATE_STATUS_LABELS[active.status] ?? active.status}</Badge> : null}</div>
+        {active ? <ItemsTable items={active.items} showMoney={false} /> : <p className="job-muted-note">No estimate has been started for this job yet.</p>}
+      </section>
+    );
+  }
+
   return (
-    <div className="rounded-panel border border-border-subtle bg-surface-card p-[17px]" data-testid="estimate-section">
-      <div className="flex items-center justify-between">
-        <h2 className="font-sans text-[15.5px] font-semibold text-text-primary">Estimate</h2>
+    <section id="job-estimate" className="job-panel job-estimate" data-testid="estimate-section">
+      <div className="job-estimate-heading">
+        <div><h2>Work &amp; parts, one estimate</h2><span className="job-eyebrow">{active ? `Revision ${active.revisionNumber} · ${active.items.length} line${active.items.length === 1 ? '' : 's'}` : 'Estimate'}</span></div>
         {active ? (
           <Badge tone={estimateTone(active.status)}>{ESTIMATE_STATUS_LABELS[active.status] ?? active.status}</Badge>
         ) : null}
@@ -277,8 +292,10 @@ export function EstimateSection({ jobId }: { jobId: string }) {
       ) : null}
 
       {!active && !draftItems ? (
-        <div className="mt-3 flex flex-col items-start gap-2" data-testid="estimate-empty-state">
-          <p className="font-sans text-[12.5px] text-text-muted-2">No estimate has been started for this job yet.</p>
+        <div className="job-estimate-empty" data-testid="estimate-empty-state">
+          <div className="job-empty-line-icon" aria-hidden="true">＋</div>
+          <h3>Build the work list</h3>
+          <p>No estimate has been started for this job yet.</p>
           <Button size="sm" onClick={handleStartCreate} data-testid="start-create-estimate">
             Create Estimate
           </Button>
@@ -371,7 +388,7 @@ export function EstimateSection({ jobId }: { jobId: string }) {
             </div>
           )}
 
-          <div className="rounded-control border border-border-subtle bg-surface-card-item p-3" data-testid="estimate-totals">
+          <div className="job-estimate-totals" data-testid="estimate-totals">
             <div className="flex justify-between font-sans text-[12.5px] text-text-muted-1">
               <span>Subtotal</span>
               <span data-testid="estimate-subtotal">{money(active.subtotal)}</span>
@@ -436,7 +453,7 @@ export function EstimateSection({ jobId }: { jobId: string }) {
           ) : null}
 
           {active.status !== 'superseded' ? (
-            <div className="rounded-control border border-border-subtle p-3" data-testid="customer-approval-section">
+            <div className="job-customer-approval" data-testid="customer-approval-section">
               <div className="font-sans text-[12.5px] font-semibold text-text-primary">Customer approval</div>
               <p className="mt-0.5 font-sans text-[11px] text-text-muted-2">
                 Separate from Owner approval — records what the customer decided.
@@ -543,7 +560,7 @@ export function EstimateSection({ jobId }: { jobId: string }) {
           </div>
         </div>
       ) : null}
-    </div>
+    </section>
   );
 }
 
@@ -559,9 +576,10 @@ function ItemsEditor({
   onRemove: (index: number) => void;
 }) {
   return (
-    <div data-testid="items-editor" className="flex flex-col gap-2">
+    <div data-testid="items-editor" className="job-items-editor">
+      <div className="job-item-editor-labels" aria-hidden="true"><span>Description</span><span>Qty</span><span>Cost</span><span>Price</span><span /></div>
       {items.map((item, index) => (
-        <div key={index} className="grid grid-cols-[1fr_70px_80px_80px_32px] items-center gap-1.5">
+        <div key={index} className="job-item-editor-row">
           <Input
             placeholder="Description"
             value={item.description}
@@ -617,7 +635,7 @@ function ItemsEditor({
   );
 }
 
-function ItemsTable({ items }: { items: EstimateDto['items'] }) {
+function ItemsTable({ items, showMoney = true }: { items: EstimateDto['items']; showMoney?: boolean }) {
   if (items.length === 0) {
     return (
       <p className="font-sans text-[12px] text-text-muted-2" data-testid="items-empty">
@@ -626,13 +644,13 @@ function ItemsTable({ items }: { items: EstimateDto['items'] }) {
     );
   }
   return (
-    <div data-testid="items-table" className="flex flex-col gap-1">
+    <div data-testid="items-table" className="job-estimate-lines">
       {items.map((item) => (
-        <div key={item.id} className="flex justify-between font-sans text-[12.5px] text-text-primary">
-          <span>
-            {item.description || item.type} × {item.quantity}
-          </span>
-          <span className="font-mono text-text-muted-1">{money(item.quantity * item.unitPrice)}</span>
+        <div key={item.id} className="job-estimate-line">
+          <span className={`job-line-kind ${item.type === 'part' ? 'is-part' : ''}`}>{item.type}</span>
+          <div className="job-line-description"><div>{item.description || item.type} × {item.quantity}</div><span>{item.partNumber || (item.type === 'part' ? 'Part' : 'Labor / service')}{showMoney ? ` · ${money(item.unitPrice)} each` : ''}</span></div>
+          <span className={`job-line-status ${item.approvalStatus === 'approved' ? 'is-approved' : ''}`}>{item.approvalStatus.replaceAll('_', ' ')}</span>
+          {showMoney ? <div className="job-line-prices"><span>{money(item.quantity * item.unitCost)}</span><strong>{money(item.quantity * item.unitPrice)}</strong></div> : null}
         </div>
       ))}
     </div>

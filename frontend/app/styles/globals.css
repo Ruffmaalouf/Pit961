@@ -3,51 +3,53 @@
 @tailwind utilities;
 
 /*
- * PIT961 design tokens — approved dark theme. There is deliberately no light
+ * PIT961 design tokens — Owner-requested violet / neon-blue direction. No light
  * mode: the product is dark-only, so these are declared once on :root.
  * Keep in sync with tailwind.config.ts theme.extend.colors.
  */
 :root {
   color-scheme: dark;
 
-  --surface-app: #0b0d0e;
-  --surface-card: #101416;
-  --surface-card-item: #131718;
-  --surface-input: #14181a;
-  --surface-header: #0f1213;
+  --surface-app: #090714;
+  --surface-card: #151024;
+  --surface-card-item: #1e1632;
+  --surface-input: #120d22;
+  --surface-header: #100b1e;
 
-  --border-subtle: #1e2225;
-  --border-default: #262c30;
+  --border-subtle: #33244c;
+  --border-default: #48365f;
 
-  --text-primary: #e6e9ea;
-  --text-muted-1: #8b959b;
-  --text-muted-2: #7c858c;
-  --text-muted-3: #6c757a;
+  --text-primary: #f3efff;
+  --text-muted-1: #c1b5d8;
+  --text-muted-2: #afa1c8;
+  --text-muted-3: #a294ba;
 
-  --accent-primary: #e2892f;
-  --accent-primary-hover: #f0a458;
-  /* Ink colour for text sitting on the orange accent. */
-  --accent-primary-ink: #160e04;
+  --accent-primary: #b19aff;
+  --accent-primary-hover: #d3c1ff;
+  /* Ink colour for text sitting on a bright accent. */
+  --accent-primary-ink: #100823;
   /* hex + alpha-suffix pattern (see --status-*-soft below). */
-  --accent-focus-ring: #e2892f26;
+  --accent-focus-ring: #32d9ff44;
 
-  --status-success: #59a97a;
-  --status-warning: #c98a2f;
-  --status-critical: #d1564c;
+  --status-success: #76d4ae;
+  --status-warning: #edbb72;
+  --status-critical: #f58d85;
 
   /*
    * Soft tint pattern used by banners/badges: the status hex with a `1f`
    * alpha suffix (~12%). Reuse this pattern for any future badge/banner.
    */
-  --status-critical-soft: #d1564c1f;
-  --status-success-soft: #59a97a1f;
-  --status-warning-soft: #c98a2f1f;
+  --status-critical-soft: #f58d851f;
+  --status-success-soft: #76d4ae1f;
+  --status-warning-soft: #edbb721f;
 
-  /* Nav rail inactive icon/label greys from the approved prototype. */
-  --rail-icon-muted: #69737a;
-  --rail-label-muted: #4f585d;
+  /* Violet navigation with neon-blue functional highlights. */
+  --rail-icon-muted: #8e9ba8;
+  --rail-label-muted: #a4b0bb;
 
-  --brand-mark-gradient: linear-gradient(160deg, #f0a458, #d2761d);
+  --brand-mark-gradient: linear-gradient(140deg, #b394ff, #8353e8 52%, #3dcfff);
+  --brand-mark-shadow: 0 0 24px #8145ff35, inset 0 1px 0 #dbc4ff80;
+  --brand-mark-ink: #ffffff;
 }
 
 @layer base {
@@ -73,4 +75,11 @@
   ::placeholder {
     color: var(--text-muted-3);
   }
+
+  ::selection { color:#ffffff; background:#7543b9; }
+
+  ::-webkit-scrollbar { width: 9px; height: 9px; }
+  ::-webkit-scrollbar-thumb { background: #2a3034; border-radius: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  :focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 3px; }
 }
