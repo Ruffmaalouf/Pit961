@@ -1,8 +1,32 @@
 # PROGRESS.md
 
-Narrative log of Phase 1 implementation progress, most recent first. See
+Narrative log of Phase 1 and Phase 2 implementation progress. Entries are
+appended in the order the work was done (oldest first; the earlier wording
+"most recent first" did not match the file and was corrected 2026-12-11). See
 `IMPLEMENTATION_MAP.md` for the WP-by-WP status table and `TEST_STATUS.md` /
 `KNOWN_ISSUES.md` for test results and open issues.
+
+## Current status (2026-12-11)
+
+- **Phase 1:** accepted (see `FINAL_PHASE1_REPORT.md`).
+- **Phase 2:** the whole Phase 2 scope (P2-WP1 through P2-WP12) is implemented and
+  committed on branch `claude/quizzical-bose-998975` (based on `742af95`) and
+  pushed for review. **The Phase 2 Final Company Gate (P2-WP12) passed on
+  2026-12-11** on local evidence: independent QA gate PASS, independent Security
+  gate PASS. See `FINAL_PHASE2_REPORT.md`.
+- **Still outstanding:** **GitHub CI has not run on this work** (the workflow runs
+  on a pull request against `main`); merging to `main` is the Owner's step and
+  has not been done. Phase 2 is complete on local evidence and becomes fully
+  evidenced when that CI run is green.
+- **Decided under Owner delegation:** the open policy questions (former
+  `KNOWN_ISSUES.md` KI-24..KI-29, KI-32) were decided by the Company Dispatcher on
+  the Owner's instruction of 2026-12-11 and recorded as `DECISIONS.md` #13. The
+  Milestone 3 and 4 visual checkpoints were performed by the Dispatcher on the
+  Owner's behalf; **the Owner has not personally viewed them**.
+- PIT961 OS implementation, production deployment and production data remain
+  unauthorized. Residual low-severity items: `KNOWN_ISSUES.md` KI-37.
+- The tracking docs previously stopped at P2-WP3; this update (2026-12-11)
+  back-fills P2-WP4/WP5 from git history and records this session's work.
 
 ---
 
@@ -1291,3 +1315,305 @@ reproduced against real Postgres, fixed, and proven fixed by a genuine
 revert-and-confirm-fail exercise rather than by description. Floor Board
 frontend UI is separate follow-up work and does not block this backend
 acceptance, consistent with the P2-WP2 precedent.
+
+---
+
+## P2-WP4 — Estimate, Discount & Approval (committed 2026-09-04; back-filled 2026-12-11)
+
+Back-filled from git history; the tracking docs had stopped at P2-WP3. Commits:
+`8cb58b8` (backend + real frontend + two Playwright journeys), `09b7087` (QA-gate
+BLOCKER remediation), `aed5651`/`97204e3` (KI-20 recorded then closed).
+
+- **Backend:** `EstimateManagementService` (create / replace items / revisioning /
+  customer decision), `EstimateDiscountService` and `EstimateApprovalService`
+  extended (superseded immutability, `xmin` optimistic concurrency ->
+  `EstimateConcurrencyConflictException`), Owner-only clear of
+  `pending_owner_approval` (Owner Decision #2), atomic revision creation with
+  parent supersession (Owner Decision #3), `EstimatesController`.
+  `EstimateMutationRepository` stays the sole writer of estimate amounts/status.
+- **Frontend:** `frontend/features/estimates/EstimateSection.tsx` on the Job
+  detail page (line items, discount control with Manager-cap warning, submit,
+  distinct pending-owner-approval banner with Owner-only clear, customer-decision
+  card, re-quote with superseded revisions read-only).
+- **QA gate round (committed, per `09b7087`):** two BLOCKERs found and fixed --
+  decided estimates were still editable (mutations now scoped to the state in
+  which they are meaningful: draft for discount/items/submit, `sent` for the
+  customer decision) and the client-supplied customer-decision string was written
+  to `Status` without an allow-list (now restricted to approved /
+  partially_approved / rejected). A concurrency test that never raced was
+  replaced by a genuine two-DbContext race. The commit messages record these
+  findings; the formal gate verdict text for this package was not written into
+  `PROGRESS.md` at the time and is not reconstructed here.
+- **Verification recorded in the commits:** 266 -> 279 backend tests, 130
+  frontend tests, 7 Playwright tests, all against the real stack.
+- **Status of later changes to this package:** see "Bug-repair and hardening
+  pass" and "P2 review rounds" below (per-line approval, rounding, role checks).
+
+## P2-WP5 — Repair Tasks & Job Parts
+
+### Backend (committed `869de76`, 2026-09-04; back-filled 2026-12-11)
+
+`RepairTaskService` / `JobPartService`, their mutation and query repositories,
+`RepairTasksController` and `JobPartsController`, migrations
+`AddRepairTaskStatusIndex`, `AddJobPartStatusIndex`,
+`AddRepairTaskJobPartConcurrencyTokens`, and the boundary-test pattern
+(`RepairTaskMutationBoundaryTests`, `JobPartMutationBoundaryTests`). The commit
+message is empty; no gate outcome for this backend slice is recorded in the
+tracking docs, so none is claimed here.
+
+### Frontend (2026-12-11 session)
+
+- `frontend/features/repairTasks/RepairTasksSection.tsx` +
+  `RepairTaskFormModal.tsx`: Repair Tasks section on the Job page.
+- `frontend/features/jobParts/JobPartsSection.tsx` + `JobPartFormModal.tsx`:
+  Parts section with the lifecycle stepper and return / issue dialogs.
+- Technician assignment at intake (`frontend/features/team/TechnicianSelect.tsx`,
+  `useMechanics.ts`) and an edit-intake modal
+  (`frontend/features/jobs/EditJobIntakeModal.tsx`).
+- New backend read route `GET /api/v1/users/mechanics` (`UsersController`,
+  `UserQueryRepository`) for the technician picker (the plan permits a read-only
+  mechanic picker; no Team module was built).
+- Playwright: `frontend/e2e/milestone3-journey.spec.ts`.
+
+**Gate status:** the Milestone 3 visual checkpoint was performed by the
+Dispatcher on the Owner's behalf on 2026-12-11 (`DECISIONS.md` #13; the Owner
+has not personally viewed it). See "Final decisions round and Phase 2 Final
+Company Gate" below.
+
+## P2-WP6 — Invoice & Payment (2026-12-11 session)
+
+- **Backend:** `InvoiceService` (generation from the approved estimate; atomic
+  numbering via `garage_sequences.next_invoice_number` with the garage prefix;
+  the job moves `completed -> invoiced` in the same transaction through
+  `JobStatusService.MarkInvoicedByInvoiceGenerationAsync`; manual transition to
+  `invoiced` is now rejected; `invoiced -> closed` requires a settled invoice;
+  Owner-only void with a required reason, refused when any payment exists
+  (Owner Decision #6), job returns to `completed`), `PaymentService`
+  (server-generated idempotency keys through payment intents, intent reuse),
+  `PaymentReconciliation` (unpaid -> partial -> paid under a row lock),
+  `IUnitOfWork`/`EfUnitOfWork`, `InvoicesController` (generate, list-by-job, paged
+  list, get, void, payment-intents, payments), `PaymentIntent` entity.
+- **Migrations (new files):** `20261211093427_AddInvoiceVoidReasonCheck`,
+  `20261211093455_AddInvoicePaymentIndexes`,
+  `20261211093511_AddInvoiceEstimateSourceAndPaymentIntents`,
+  `20261211105839_FixRoundDiscountPercentAndOpenIntentIndex`,
+  `20261211114017_AddInvoiceAmountChecks`.
+- **Frontend:** `frontend/pages/invoices/InvoiceDetailPage.tsx`,
+  `frontend/pages/money/MoneyPage.tsx` (Money nav item now live; hidden for
+  mechanics), `frontend/features/invoices/` (`JobInvoicesPanel`,
+  `RecordPaymentModal`, `VoidInvoiceModal`, API client) and the invoices panel
+  plus Create-invoice action on the Job page.
+- Playwright: `frontend/e2e/milestone4-journey.spec.ts`.
+
+**Gate status:** the Milestone 4 visual checkpoint was performed by the
+Dispatcher on the Owner's behalf on 2026-12-11 (`DECISIONS.md` #13; the Owner
+has not personally viewed it). See "Final decisions round and Phase 2 Final
+Company Gate" below.
+
+## P2-WP7 — Boundary-test pattern replication (2026-12-11 session)
+
+- New: `InvoiceMutationBoundaryTests`, `PaymentMutationBoundaryTests`
+  (`backend/GarageOS.Tests/GarageOS.Tests.Unit/Architecture/`).
+- **A real defect in ALL existing boundary tests was proven and fixed.** Their
+  raw-SQL patterns ran on text in which string-literal contents had been masked,
+  so a raw-SQL `UPDATE`/`INSERT` pattern could never match (the SQL lives inside
+  string literals). Fix: `SourceScanUtilities.MaskCommentsOnly` for the raw-SQL
+  scans, with `RawSqlScanRegressionTests` proving the previous behaviour missed
+  a planted violation and the new one catches it.
+- Scans extended: `DELETE FROM`, `MERGE`, `TRUNCATE`, schema-qualified table
+  names, a tracker-state and bulk-write allow-list
+  (`TrackerStateAndBulkWriteBoundaryTests`), and minimum-file-count assertions so
+  a scan cannot silently pass on an empty file set.
+
+## P2-WP10 — KI-5 / KI-9 riders (2026-12-11 session)
+
+- KI-5 rider: SQL column defaults on the new invoice/payment/payment-intent
+  columns (e.g. `recorded_at DEFAULT now()`), added in the P2-WP6 migrations.
+- KI-9 rider: `SchemaCatalogTests` asserts the new indexes, CHECK constraints,
+  foreign keys and defaults exist post-migration, and also contains
+  `Garages_KeepBothAccountIndexes_Ki9`.
+- Per the plan, this addresses KI-5/KI-9 **for the Phase 2 scope only**; see the
+  notes added under KI-5 and KI-9 in `KNOWN_ISSUES.md`.
+
+## P2-WP11 — CI extension (2026-12-11 session; not yet exercised on GitHub)
+
+The new backend, frontend and e2e tests run inside the existing three CI jobs
+(`build-and-test`, `build-and-test-frontend`, `e2e-frontend`); no new job category
+and no Docker. One workflow change: the `e2e-frontend` job now sets
+`RateLimiting__AuthLogin__PermitLimit` and `RateLimiting__AuthRefresh__PermitLimit`
+to 1000 for that ephemeral job only. Reproduced locally that with the Development
+default (5 logins / 60 s) the enlarged e2e suite is throttled (a later journey's
+login is redirected back to `/login`). The limiter stays enabled; its enforcement
+is covered by `RateLimitingTests`. **This workflow change has not been run on
+GitHub.**
+
+## Bug-repair and hardening pass (2026-12-11 session)
+
+**Backend**
+- Server-side role checks: create/edit customers, vehicles, jobs; estimate
+  create/items/submit/customer-decision/revision restricted to owner / manager /
+  advisor.
+- `JobStatusService` requires an approved or partially approved active estimate
+  for `awaiting_approval -> approved` (`JobApprovalGateApiTests`).
+- Request validation returns 400 ProblemDetails instead of 500
+  (`RequestValidationException`, `RequestValidation`).
+- Cross-entity checks: vehicle belongs to the customer; assigned / primary /
+  secondary mechanic must be an active mechanic of the garage.
+- `Estimate.SentAt` is now set; revision creator is the current user; `ILIKE`
+  escaping in customer search; job-part field edits gated; intake update returns
+  409 on a concurrent edit.
+- Role-based redaction of money fields (`MoneyVisibility`): mechanics receive no
+  money fields; advisors receive no cost prices on parts, tasks and estimate
+  lines (and, since the final decisions round, managers receive none on estimate
+  lines); write rules prevent a redacted role from wiping stored cost
+  (`MoneyRedactionApiTests`, `MoneyVisibilityTests`).
+- `GET /api/v1/garage/profile` (`GarageController`).
+
+**Frontend**
+- Vehicle edit no longer blanks engine/transmission/drivetrain/fuel; duplicate-
+  plate double-create fixed; false "job not found" fixed; confirmation with
+  reason on job cancel/delete and customer delete; role-aware UI
+  (`frontend/lib/permissions.ts`); estimate editor line types and validation
+  (`frontend/validation/estimateForm.ts`, `workItemForms.ts`); post-login return
+  to the requested page; safe money formatting (`frontend/lib/format.ts`);
+  garage currency used across the UI (`useGarageProfile`, `garageStore`).
+
+**Test hardening:** HTTP-level concurrency tests
+(`Concurrency/HttpConcurrencyConflictTests`), route coverage for previously
+untested routes (`Hardening/ApiRouteCoverageTests`), honest renames/replacements
+of tests that proved nothing, client-supplied-`garageId` HTTP tests
+(`TenantIsolation/ClientSuppliedGarageIdHttpTests`), auth gap tests (cookie
+attributes, lockout expiry, `alg: none`), and a parallel job-number allocation
+test.
+
+## P2 review rounds (this session)
+
+**Independent QA review** (separate reviewer, re-ran all suites itself): **PASS
+with no BLOCKER/CRITICAL**; 4 MAJOR findings -- (1) a partial customer approval
+was billed in full; (2) hard-coded currency; (3) tasks/parts not coupled to job
+status; (4) inconsistent rounding. A fix round addressed all four:
+- per-line customer approval (`approvedItemIds`, `approvedTotal`;
+  `EstimateBilling`; invoices bill approved lines only);
+- one rounding rule (`MoneyRounding`, away-from-zero, subtotal = sum of rounded
+  lines) and a stored `estimates.discount_percent`;
+- job <-> task coupling: starting a task moves an approved job to `in_progress`;
+  a job cannot be completed with open tasks; tasks/parts are locked once the job
+  is invoiced/closed (returning a part is still allowed);
+- garage currency from `GET /api/v1/garage/profile`.
+Further fix-round items: payment-intent reuse; locked re-read of the estimate
+during invoice generation.
+
+**Independent QA re-review of the fix round** (read-only, separate reviewer):
+**PASS, no BLOCKER/CRITICAL.** M1 and M3 confirmed fixed; M2 partially fixed (a
+hard-coded "USD" label on the Floor page; a failed garage-profile load silently
+fell back to USD); M4 fixed in the backend but **one new MAJOR in the frontend**:
+line totals were computed in the browser (`quantity * unitPrice` in floating
+point) and could differ by one cent from the server's rounding (1.5 x 0.35
+rendered 0.52, server 0.53). The final pass (below) addresses these.
+
+**Independent Security review:** first pass **BLOCKED** on one HIGH (estimate
+cost prices visible to advisors); remediated; independent re-verification
+returned **PASS** (no CRITICAL/HIGH open; H-1 closed) and raised one MEDIUM
+(check-then-write race on estimate writes that could bypass the owner-approval
+threshold) and two LOW (a negative invoice from legacy discount data; cost
+mis-attachment by a cost-blind editor). Remediation of the MEDIUM and of the
+cost mis-attachment LOW is visible in `EstimateMutationRepository` (state and
+figures re-verified inside the write methods); the negative-invoice LOW is
+remediated by a guard in `InvoiceService` (409) plus CHECK constraints on
+`invoices` (migration `AddInvoiceAmountChecks`).
+
+**Second independent Security re-verification** (read-only, of those three
+fixes): **PASS -- no CRITICAL, HIGH or MEDIUM open.** The threshold-bypass race
+is closed (every estimate write updates the `estimates` row under the `xmin`
+token in the same save as its items); the cost mis-attachment and the negative
+invoice findings are closed. Two LOW residuals were raised: a revision created
+concurrently with a line replace could carry stale lines (lost update), and a
+hand-edited negative stored discount would hit the DB CHECK (500) instead of a
+409. See `KNOWN_ISSUES.md` KI-21..KI-23.
+
+**Final pass (after both re-reviews; verified by tests, NOT independently
+re-reviewed):**
+- server-computed `lineTotal` / `lineCostTotal` on `EstimateItemDto` and
+  `JobPartDto` (same redaction as the unit fields); the frontend displays those
+  instead of multiplying in the browser;
+- invoice generation is refused (409) while the job has an open repair task;
+- a negative stored discount is refused with the existing 409;
+- `CreateRevisionAsync` copies the parent's lines from its own tracked re-read
+  in the same save that supersedes the parent (no stale lines);
+- frontend: the estimate reloads after a 409 on any estimate write and after a
+  409 from "Create invoice"; the garage-profile load retries and never records
+  the USD fallback as loaded; the Floor page currency label uses the garage
+  currency.
+
+## Verification evidence (local, 2026-12-11)
+
+Windows 11, .NET SDK 10 targeting net8.0, Node 22, a throwaway local PostgreSQL
+18 instance (CI uses PostgreSQL 15; **not run against 15 locally**).
+- Backend build: 0 warnings / 0 errors.
+- `dotnet test GarageOS.sln`: `513` unit + `738` integration
+  passed, 0 failed, 0 skipped (baseline at session start: 173 + 258). The final
+  QA gate re-ran the suites itself and repeated the concurrency-heavy classes
+  twice more with no flakiness.
+- `dotnet ef migrations has-pending-model-changes`: clean.
+- Frontend `npm run build` passes; Vitest `568` passed (baseline 148).
+- Playwright `14` of `14` passed against a real local stack (real
+  backend in Development with the dev seed, real PostgreSQL, Vite dev server) in
+  CI mode with the CI-equivalent rate-limit settings (baseline: 8 tests).
+- Both CI guard scripts (`scripts/ci/*`) pass.
+- Final screens checked by screenshot at 1440px and 375px (no horizontal overflow)
+  and compared with the rendered `prototype.html` (`docs/phase2-checkpoints/`).
+- **Not done:** GitHub CI run; PostgreSQL 15 run; the Owner personally viewing the
+  Milestone 3/4 screens.
+
+## Open items at this point
+
+Superseded by the next section.
+
+## Final decisions round and Phase 2 Final Company Gate (2026-12-11)
+
+On 2026-12-11 the Owner instructed the Company Dispatcher to make the open
+decisions itself and finish Phase 2. What followed:
+
+- **Decisions** (`DECISIONS.md` #13), taken from the Owner-approved permission
+  matrix and plan: deletes Owner only, cancel Owner/Manager, reason required;
+  job transitions by role; mechanics see only their own jobs and the customer's
+  first name; estimate cost for Owner and Accountant only, part/task cost also
+  for Manager; discount cap and approval threshold read from the garage's stored
+  settings; tax out of Phase 2; Accountant view-only; parts per-action roles;
+  Clock / Parts inventory / Team / Reports out of Phase 2.
+- **Backend:** one place for the mechanic rule (`JobAccessScope`,
+  `IJobAssignmentQueryRepository`, `JobAssignmentScope.AssignedTo`),
+  `CustomerPrivacy`, `MoneyVisibility.CanSeeEstimateCost`, settings-driven cap and
+  threshold (`IGarageProfileQueryRepository.GetBusinessRulesAsync`), new `JobDto`
+  fields (`customerDisplayName`, `vehicleDisplay`, mechanic names), garage profile
+  fields (`discountLimitPercent`, `estimateApprovalThreshold`), decimal-place and
+  length validation, open-task re-check inside the invoice transaction. No schema
+  change. New tests: `FinalDecisionsRoleMatrixApiTests`, `MechanicScopingApiTests`,
+  `SettingsAndResidualFixesApiTests`, `CustomerPrivacyTests`.
+- **Frontend:** role gating per the decisions (`lib/permissions.ts`), a reduced
+  job page for mechanics, a permission state instead of the Customers screens for
+  mechanics, a cost-free estimate editor for managers, cap/threshold from the
+  garage profile, "Cost not set" chip, forms that stay open on a concurrency
+  conflict, the cancel/delete reason marked required. New Playwright spec
+  `e2e/roles-privacy.spec.ts`.
+- **Visual checkpoints (Milestones 3 and 4):** performed by the Dispatcher on the
+  Owner's behalf against the running stack; screenshots and the prototype
+  captures are in `docs/phase2-checkpoints/`. The Owner has not personally viewed
+  them.
+- **Final independent gates on the complete code:** QA Lead **PASS** (re-ran every
+  suite itself; no BLOCKER/CRITICAL; one MAJOR usability mismatch and minors).
+  Security Reviewer **PASS** (no CRITICAL/HIGH/MEDIUM; four LOW; every endpoint
+  enumerated for the mechanic rule; secret scan of the full change set clean).
+- **After the gates:** the MAJOR and the four LOW items were fixed and tested
+  (`KNOWN_ISSUES.md` KI-37); those last fixes were not independently re-reviewed.
+
+## Open items at this point
+
+- **GitHub CI** has not run on this work; it runs on the pull request against
+  `main`. Merging to `main` is the Owner's step.
+- Residual low-severity items: `KNOWN_ISSUES.md` KI-37. Deferred by decision: tax
+  (KI-25, KI-29), settings editing screen, forwarded headers before any hosted
+  deployment (KI-33), missing architecture briefs (KI-34).
+- Not authorized and not started: production deployment, production data,
+  PIT961 OS implementation.
+

@@ -1,6 +1,6 @@
 # KNOWN_ISSUES.md
 
-Open issues tracked during Phase 1 implementation. Each entry: severity,
+Open issues tracked during Phase 1 and Phase 2 implementation (Phase 2 entries start at KI-21). Each entry: severity,
 description, affected WP(s), status.
 
 ---
@@ -179,6 +179,12 @@ time any migration touches these tables — no later than either of two triggers
 raw-SQL/BI/reporting tool is introduced (bundle with KI-6 below — same trigger), or
 (b) any bulk-insert/import/migration tooling that could construct rows outside the
 Domain entity classes.
+**Phase 2 rider note (2026-12-11, P2-WP10, uncommitted work):** the new invoice,
+payment and payment-intent columns introduced by the P2-WP6 migrations carry SQL
+column defaults where one is meaningful (e.g. `recorded_at DEFAULT now()`), asserted by
+`SchemaCatalogTests`. This addresses KI-5 **for the Phase 2 scope only**, as the plan
+specifies; the original Phase 1 columns are not retrofitted and this entry stays
+tracked. Independent gate confirmation of the rider is pending.
 **Owner input needed?** No.
 
 ---
@@ -305,6 +311,15 @@ hasn't silently regressed.
 against `pg_indexes` confirming both index names exist with their expected
 unique/partial-filter properties. Low priority — natural fit alongside any future
 migration-related work.
+**Phase 2 rider note (2026-12-11, P2-WP10, uncommitted work):** `SchemaCatalogTests`
+(`GarageOS.Tests.Integration/Schema/`) asserts that the Phase 2 invoice/payment/
+payment-intent indexes, CHECK constraints, foreign keys and defaults exist post-migration
+(the plan's KI-9 rider, Phase 2 scope). The same file also contains
+`Garages_KeepBothAccountIndexes_Ki9`, which is the assertion this entry's original
+follow-up describes. Whether that is sufficient to close KI-9's original scope is a
+QA Lead decision; the status above is intentionally left unchanged until the gate
+reviews it. The index assertions for the earlier Phase 2 tables (estimates, jobs,
+repair tasks, job parts) are not covered by `SchemaCatalogTests`.
 **Owner input needed?** No.
 
 ### KI-10 — Email lookup is case-sensitive with no documented decision (MEDIUM, tracked)
@@ -540,7 +555,7 @@ matter.
 (headers + bodies) for the retry, embedded into the always-uploaded `playwright-report`
 artifact (7-day retention) — potentially including the login call's `Authorization`
 bearer header and the seeded dev account's request body
-(`ralph@performanceautogarage.example` / `DevSeed-Pass1!`). Not CRITICAL/HIGH: the
+(the development-only seed login defined in `frontend/e2e/fixtures.ts`). Not CRITICAL/HIGH: the
 access token is short-lived (15 min, `JwtOptions.AccessTokenLifetimeMinutes`), the
 job's Postgres/backend are torn down before the artifact is downloadable, and the dev
 password is already public in `frontend/e2e/fixtures.ts`'s own source.
@@ -548,7 +563,10 @@ password is already public in `frontend/e2e/fixtures.ts`'s own source.
 `screenshot: 'only-on-failure'` already covers CI debugging needs without this exposure.
 **Owner input needed?** No.
 
-### KI-20 — Raw string literal masking gap in SourceScanUtilities.MaskLiteralsAndComments (MEDIUM, tracked, non-blocking)
+### KI-20 — Raw string literal masking gap in SourceScanUtilities.MaskLiteralsAndComments (MEDIUM, **CLOSED** 2026-09-04)
+
+*(Heading corrected 2026-12-11: it still read "tracked, non-blocking" although the
+Status paragraph below records the fix as closed on 2026-09-04, commit `97204e3`.)*
 
 **Severity:** MEDIUM. Flagged by Security Reviewer during P2-WP4's independent security
 gate (2026-09-04), re-running the same architecture-test safety net KI-17/KI-16 already
@@ -586,4 +604,315 @@ author's self-report exactly. `security-reviewer` independently re-reviewed the 
 and KI-16/KI-17 regression risk against the two real production files that motivated this
 finding, `JobMutationRepository.cs` and `ResendEmailService.cs`) and returned **PASS**
 with 0 CRITICAL/HIGH/MEDIUM findings. No Roslyn rewrite was needed.
+**Owner input needed?** No.
+
+---
+
+## Phase 2 entries (added 2026-12-11)
+
+Context for KI-21 onward: all Phase 2 work after the P2-WP5 backend (`869de76`) is
+**uncommitted in the working tree** on branch `claude/quizzical-bose-998975`; nothing
+has been pushed and GitHub CI has not run on it. The three Security re-verification
+findings (KI-21..KI-23) come from the independent Security re-verification of this work.
+KI-24..KI-29 are open questions that need an Owner decision; they are recorded, not
+decided. KI-30..KI-35 are known limitations.
+
+### KI-21 — Check-then-write race on estimate writes could bypass the owner-approval threshold (MEDIUM, CLOSED 2026-12-11 -- independently re-verified by Security)
+
+**Severity:** MEDIUM. Raised by the independent Security re-verification (the pass that
+otherwise returned PASS with H-1 closed).
+**Affects:** `EstimateManagementService`, `EstimateDiscountService`,
+`EstimateApprovalService`, `backend/GarageOS.Infrastructure/Data/Estimates/EstimateMutationRepository.cs`.
+**Description:** The services validated estimate state and amounts on one read and wrote
+on a later one. A concurrent item replace or discount between the two could leave the
+$500 owner-approval routing decision (Owner Decision #2) computed from stale figures, so
+an estimate could end up `sent` above the threshold without being routed to
+`pending_owner_approval`.
+**Status:** **CLOSED.** The independent Security re-verification (read-only) confirmed
+the threshold bypass is closed: every estimate write updates the `estimates` row under the
+`xmin` concurrency token in the same save as its items, and re-verifies state first.
+Visible in code: the repository's write methods re-verify state inside the write
+(`EnsureExpectedState`: draft for discount/items, `sent` for the customer decision; the
+expected status and, for submit, the expected subtotal/discount/total for
+`UpdateApprovalRoutingStatusAsync`; the expected subtotal for `UpdateDiscountAsync`) and
+throw `EstimateConcurrencyConflictException` (409) when they moved. Tests:
+`Concurrency/EstimateStateRecheckTests.cs`. Reviewer's noted test gap: the window between
+the repository's re-read and its save is protected by `xmin` but only exercised by
+timing-dependent tests. The reviewer's residual (a revision created concurrently with a
+line replace could carry stale lines) was fixed afterwards -- `CreateRevisionAsync` now
+copies the parent's lines from its own tracked re-read; that later change is tested but
+not independently re-reviewed.
+**Owner input needed?** No.
+
+### KI-22 — Negative invoice total possible from legacy estimate discount data (LOW, CLOSED 2026-12-11 -- independently re-verified by Security)
+
+**Severity:** LOW. Raised by the independent Security re-verification.
+**Affects:** `backend/GarageOS.Application/Estimates/EstimateBilling.cs`,
+`backend/GarageOS.Application/Invoices/InvoiceService.cs`,
+`backend/GarageOS.Domain/Common/MoneyRounding.cs`.
+**Description:** `MoneyRounding.Total` is `subtotal - discount + tax` with no lower bound.
+New discounts are validated (not negative, upper bound 100%), but an estimate whose stored
+`DiscountAmount` predates that validation or the stored `DiscountPercent` could yield a
+negative total, which would be billed as a negative invoice.
+**Status:** **CLOSED.** `InvoiceService` refuses generation with 409 ("The estimate's
+discount is larger than its total. Create a new revision before invoicing.") when the
+subtotal is negative, the discount exceeds the subtotal or the total is negative -- before
+any write or number allocation -- and migration `20261211114017_AddInvoiceAmountChecks`
+adds `>= 0` CHECK constraints on `invoices` (subtotal, discount, total, total paid).
+Confirmed by the independent Security re-verification. A negative stored discount amount
+(reachable only through hand-edited data) was added to the guard afterwards (tested, not
+independently re-reviewed). Note: the migration fails by design on a database that already
+holds a violating invoice row; such a row must be corrected first.
+**Owner input needed?** No.
+
+### KI-23 — Estimate line cost can be mis-attached by a cost-blind editor (LOW, CLOSED 2026-12-11 -- independently re-verified by Security; behaviour note remains)
+
+**Severity:** LOW. Raised by the independent Security re-verification.
+**Affects:** `EstimateMutationRepository.ReplaceItemsAsync`, `EstimateManagementService`.
+**Description:** Advisors cannot see cost prices, so when an advisor replaces estimate
+lines the stored cost is preserved by line id. If an advisor changed what a line *is*
+while keeping its id, the old item's cost would stay attached to the new item.
+**Status:** **CLOSED** (confirmed by the independent Security re-verification).
+Visible in code: a matched line keeps its stored cost for a cost-blind caller only while
+its type and part number are unchanged; otherwise the cost is reset to 0 and the Owner
+re-enters it (since `DECISIONS.md` #13 a Manager is also cost-blind on estimate lines; such
+lines show a "Cost not set" chip to the roles that can see cost). New lines from a cost-blind caller always start at cost 0. Remaining
+behaviour to be aware of: the reset is silent (the UI does not tell the advisor or flag the
+line for a manager), and a description-only change keeps the stored cost.
+**Owner input needed?** No.
+
+### KI-24 — Role matrix for deletes, cancels and job closing is not ratified (MEDIUM, RESOLVED 2026-12-11 -- `DECISIONS.md` #13)
+
+**Severity:** MEDIUM (authorization policy ambiguity; code behavior is a placeholder).
+**Affects:** `CustomerManagementService`, `VehicleManagementService` (soft delete),
+`JobStatusService` (`RolesFor`), `06_permission_matrix.md`.
+**Description:** The code lets owner **and manager** soft-delete customers/vehicles and
+cancel/delete jobs, and lets advisor, accountant, manager and owner perform the job
+transition `invoiced -> closed`. `06_permission_matrix.md` says Owner only for deletes.
+`14_phase2_execution_plan.md` marked the job-transition role matrix "pending Owner
+ratification" and `DECISIONS.md` never settled it.
+**Status:** **RESOLVED 2026-12-11.** Decided by the Company Dispatcher under the Owner's
+delegation (`DECISIONS.md` #13, items 1, 2, 8) and implemented on both sides: soft-deleting
+a customer, vehicle or job is Owner only; cancelling a job is Owner or Manager; a reason is
+required server-side for cancel and delete; `invoiced -> closed` is Owner, Manager or
+Advisor; the Accountant has no mutation anywhere. Proven by
+`FinalDecisionsRoleMatrixApiTests` and the `roles-privacy` Playwright spec; checked by the
+final QA and Security gates.
+**Owner input needed?** **Yes** -- who may soft-delete customers/vehicles, delete or
+cancel jobs, and close jobs. Not decided here.
+
+### KI-25 — Discount cap and approval threshold are constants; stored garage settings are never read; tax is never computed (MEDIUM, RESOLVED 2026-12-11 -- `DECISIONS.md` #13; tax deferred)
+
+**Severity:** MEDIUM.
+**Affects:** `DiscountLimitRequirement.cs` (manager cap 15%), `EstimateApprovalThresholdRequirement.cs`
+(`ApprovalThreshold = 500.00m`), `GarageSettings` (`DiscountLimitPercent`,
+`EstimateApprovalThreshold`, `TaxRate`).
+**Description:** The 15% manager cap and the $500 owner-approval threshold are constants in
+the authorization handlers. `GarageSettings.DiscountLimitPercent`,
+`EstimateApprovalThreshold` and `TaxRate` are stored (created with defaults at garage provisioning) but no application code
+reads them. Tax is never computed: estimate and invoice tax is always 0. The Phase 2 plan
+describes wiring the stored values read-only into the services; the code does not do so.
+**Status:** **RESOLVED 2026-12-11** (`DECISIONS.md` #13, items 6 and 7). The manager cap
+and the approval threshold are now read from the caller garage's stored settings (defaults
+15% and $500.00) on every request; the garage profile exposes both and the UI uses them;
+error messages name the garage's actual cap. Proven with non-default stored values by
+`SettingsAndResidualFixesApiTests`. **Tax is deliberately out of Phase 2:** it stays 0 and
+`GarageSettings.TaxRate` stays unused until a later phase defines tax rules. There is still
+no screen to edit these settings (excluded by the plan) and no database range check on them
+(out-of-range values fail safe; add validation with the editing screen).
+**Owner input needed?** **Yes** -- whether Phase 2 must read the stored settings, and what
+the tax rule is (or whether tax is out of Phase 2).
+
+### KI-26 — Manager visibility of estimate cost prices (LOW, RESOLVED 2026-12-11 -- `DECISIONS.md` #13)
+
+**Severity:** LOW.
+**Affects:** `MoneyVisibility.CanSeeCost` (owner, manager, accountant),
+`06_permission_matrix.md`.
+**Description:** The permission matrix contradicts itself: the estimate row says a Manager
+may not see cost prices, the parts row says a Manager may. The code allows managers (and
+accountants) to see cost on parts, repair-task outsource cost and estimate lines; advisors
+and mechanics see none.
+**Status:** **RESOLVED 2026-12-11** (`DECISIONS.md` #13, item 5): the matrix rows are
+followed. Part cost and repair-task outsource cost: Owner, Manager, Accountant. Estimate
+line cost and margin: Owner and Accountant only (`MoneyVisibility.CanSeeEstimateCost`); a
+Manager's estimate editor is cost-free and cannot overwrite a stored cost.
+**Owner input needed?** **Yes** -- confirm or reverse for estimate lines specifically.
+
+### KI-27 — Mechanics can read customer contact details (LOW, RESOLVED 2026-12-11 -- `DECISIONS.md` #13)
+
+**Severity:** LOW.
+**Affects:** `CustomersController` / `CustomerManagementService` read paths.
+**Description:** Customer read endpoints have no role gate beyond tenant membership, so a
+mechanic can read customer contact details. The permission matrix says mechanics have no
+access.
+**Status:** **RESOLVED 2026-12-11** (`DECISIONS.md` #13, items 3 and 4). Every customer
+endpoint returns 403 to a mechanic; a mechanic reaches only jobs assigned to them (any other
+job is 404) and receives the customer's first name only, reduced at the data layer
+(`JobAccessScope`, `CustomerPrivacy`). Proven by `MechanicScopingApiTests` and the
+`roles-privacy` Playwright spec; the final Security gate enumerated every endpoint.
+**Owner input needed?** **Yes** -- whether mechanics may see contact details, names only,
+or neither.
+
+### KI-28 — Owner-approval threshold boundary and applicability (LOW, RESOLVED 2026-12-11 -- `DECISIONS.md` #13)
+
+**Severity:** LOW.
+**Affects:** `EstimateApprovalThresholdHandler` (`resource.Subtotal <= ApprovalThreshold` passes).
+**Description:** Owner approval is required only **above** $500.00 (exactly $500.00 passes),
+evaluated on the pre-discount subtotal, and it applies to the Owner's own estimates too.
+One sentence of `14_phase2_execution_plan.md` says "at or above $500". The boundary
+tests assert $500.00 passes / $500.01 routes.
+**Status:** **RESOLVED 2026-12-11** (`DECISIONS.md` #13, item 6): "strictly above the
+threshold" is confirmed (exactly $500.00 does not need approval), on the pre-discount
+subtotal, and it applies to the Owner's own estimates. No code change.
+**Owner input needed?** **Yes** -- confirm "above" vs "at or above", and whether the
+Owner's own estimates should bypass the gate.
+
+### KI-29 — A partially approved estimate carries the estimate's full tax onto the invoice (LOW, tracked)
+
+**Severity:** LOW (harmless while tax is always 0; see KI-25).
+**Affects:** `EstimateBilling.Compute`.
+**Description:** For a partially approved estimate, subtotal and discount are recomputed
+from the approved lines but `TaxAmount` is carried unchanged from the estimate (0 when no
+line is approved). Once tax is computed this would over-bill.
+**Status:** Tracked, dormant. Tax is out of Phase 2 (`DECISIONS.md` #13, item 7), so the
+carried tax is always 0. Must be fixed as part of any later tax work.
+**Owner input needed?** Only as part of KI-25.
+
+### KI-30 — Advisor-created parts store cost 0 until a manager enters it (LOW, tracked, known limitation)
+
+**Severity:** LOW. **Affects:** `JobPartService`, `EstimateMutationRepository`.
+**Description:** Advisors cannot see or set supplier cost (`MoneyVisibility`); any cost they
+send is ignored and a new part is stored with cost 0 until a manager/owner enters it, so
+cost-based figures for such parts are understated until then.
+**Status:** Tracked; consequence of the redaction design. Since `DECISIONS.md` #13 the same
+applies to estimate lines written by a Manager or Advisor (cost 0 until the Owner enters
+it). Mitigated: such parts and lines show a "Cost not set" chip to the roles that can see
+cost.
+**Owner input needed?** No (confirm the workflow is acceptable at the Visual Checkpoint).
+
+### KI-31 — Estimates approved before per-line approval show lines as pending (LOW, tracked, known limitation)
+
+**Severity:** LOW. **Affects:** `EstimateBilling.ApprovedLines`.
+**Description:** Rows decided before per-line approval existed have every line `pending`.
+A legacy `approved` estimate is billed in full and a legacy `rejected` one bills nothing,
+but a legacy `partially_approved` estimate is "unknown": invoice generation refuses it
+(`ApprovedLinesUnknown`) and it must be re-quoted (new revision) before invoicing. No data
+migration backfills line statuses. No production data exists, so impact is dev/test only.
+**Status:** Tracked.
+**Owner input needed?** No.
+
+### KI-32 — Unbuilt navigation sections and placeholder panels (LOW, RESOLVED as out of Phase 2 scope 2026-12-11 -- `DECISIONS.md` #13)
+
+**Severity:** LOW. **Affects:** `frontend/layouts/nav-items.ts`, `frontend/pages/FloorPage.tsx`.
+**Description:** Clock, Parts (inventory), Team and Reports are dimmed "Soon" placeholders
+with no routes. The plan explicitly excludes Reports (inert stub) and the Team module
+beyond the read-only mechanic picker; Clock and a Parts *inventory* screen are not listed
+among the plan's excluded items nor assigned to a Phase 2 work package. Job parts are
+delivered as a section of the Job page, not as the Parts nav destination. The Floor
+"Cash today" panel and three meters (e.g. BILLED, LABOR SOLD) show "not available yet".
+**Status:** **RESOLVED as scope 2026-12-11** (`DECISIONS.md` #13, item 10): Clock, Parts
+inventory, Team and Reports are not part of Phase 2 and stay as "Soon" placeholders; the
+Floor placeholders stay until a reporting phase.
+**Owner input needed?** **Yes (minor)** -- confirm Clock and Parts-inventory are out of
+Phase 2 and that the Job-page Parts section satisfies the plan's "Parts" screen.
+
+### KI-33 — No forwarded-headers handling for the rate limiter (LOW, tracked, existing deferral)
+
+**Severity:** LOW. **Affects:** `backend/GarageOS.Api/Program.cs` (comment near the rate
+limiter).
+**Description:** Client-IP resolution behind a reverse proxy (`X-Forwarded-For` trust) is
+deferred per `DECISIONS.md` #5 and needs `ForwardedHeadersOptions` once a proxy exists;
+behind one, all clients would share one rate-limit partition. Unchanged by Phase 2.
+**Status:** Tracked; do before any hosted deployment.
+**Owner input needed?** No (hosting is a separate decision).
+
+### KI-34 — Architecture briefs cited in code comments are not in the repository (LOW, tracked)
+
+**Severity:** LOW (documentation gap).
+**Description:** Code comments cite `P2-WP2_ARCHITECTURE.md` and `P2-WP3_ARCHITECTURE.md`
+(e.g. `PROGRESS.md` P2-WP3 entry, "section 10"); neither file exists in the repository.
+**Status:** Tracked. Either add the briefs or correct the references.
+**Owner input needed?** No.
+
+### KI-35 — Phase 2 evidence gap: no GitHub CI run yet, local PostgreSQL 18 only (MEDIUM, tracked, process)
+
+**Severity:** MEDIUM (process / evidence, not a product defect).
+**Description:** All Phase 2 work after `869de76` is uncommitted and has not run on GitHub
+Actions, including the `.github/workflows/ci.yml` change (rate-limit variables for the
+e2e job only). Local verification used PostgreSQL 18; CI uses PostgreSQL 15 and 15 was not
+exercised. The QA fix round was re-reviewed by QA (PASS) and the Security findings were
+re-verified (PASS), but both were read-only reviews, and the final pass of small fixes made
+after them (`PROGRESS.md` "P2 review rounds") has not been independently re-reviewed. The
+Milestone 3 and 4 Owner Visual Checkpoints have not been performed, so P2-WP5/P2-WP6 are
+not done and P2-WP12 has not started.
+**Status:** **Partly cleared 2026-12-11.** Cleared: the final independent QA gate (which
+re-ran every suite itself) and the final independent Security gate both passed on the
+complete code; the Milestone 3 and 4 visual checkpoints were performed by the Dispatcher on
+the Owner's behalf (`DECISIONS.md` #13, item 11; the Owner has not personally viewed them);
+the work is committed and pushed on branch `claude/quizzical-bose-998975`. **Still open:**
+GitHub Actions has not run on this work (CI runs on a pull request against `main`), so the
+PostgreSQL 15 run and the `.github/workflows/ci.yml` change are unproven until that run is
+green. See `FINAL_PHASE2_REPORT.md`.
+**Owner input needed?** Only to open/merge the pull request (merging to `main` is not
+delegated).
+
+### KI-36 — Residual low-severity items from the earlier QA / Security re-reviews (LOW, mostly FIXED 2026-12-11)
+
+**Severity:** LOW / MINOR. Recorded 2026-12-11 from the independent re-reviews; none blocks a gate.
+**Items:**
+- The open-repair-task check on invoice generation runs before the invoice transaction and is
+  not repeated inside it; a task created in the few milliseconds between could still be invoiced.
+- Unit prices are stored with 2 decimals; a client that sends a 3-decimal unit price has its
+  subtotal computed before the database rounds the price (the web UI does not send such values).
+- A concurrency 409 ("updated by someone else") on the task, part and intake forms closes the
+  form and drops the typed input; business-rule 409s and validation errors keep it.
+- Text-length limits exist for tasks and parts only; estimate line descriptions and
+  customer/vehicle/job text are uncapped (`text` columns, so no server error).
+- `ClearOwnerApprovalAsync` checks the estimate's state before the Owner role, so a non-owner
+  can tell a 400 from a 403 (front-desk roles can read estimates anyway).
+- A deactivated mechanic still assigned to a job is shown as a generic "Assigned technician"
+  (the name is not available from the active-mechanics list).
+- Two short fixed sleeps remain in `Hardening/ApiRouteCoverageTests.cs` (ordering only).
+- The Playwright currency assertion would also pass on a USD garage if the app ignored the
+  garage currency; the non-USD behaviour is proven by frontend unit tests only.
+**Status:** **Mostly fixed 2026-12-11** in the final decisions round. Fixed and tested: the
+3-decimal price (now a 400), the forms that lost input on a concurrency 409 (they stay open),
+the missing text-length limits, the clear-approval role order (role first, 403), the generic
+"Assigned technician" (names now come from the job itself), and the fixed sleeps. Narrowed,
+not eliminated: the open-task check is now repeated inside the invoice transaction, which
+shrinks the window but takes no lock (see KI-37). Unchanged: the Playwright currency
+assertion.
+**Owner input needed?** No.
+
+### KI-37 — Residual low-severity items from the Phase 2 Final Company Gate (LOW, tracked)
+
+**Severity:** LOW / MINOR. Recorded 2026-12-11 from the final independent QA and Security
+gates (both PASS); none blocks a gate.
+**Fixed after the gates (tested; not independently re-reviewed):**
+- The cancel/delete job dialog said the reason was optional while the server requires it;
+  the dialog now says "Reason (required)" and cannot be submitted blank.
+- The discount endpoint let advisor/accountant requests reach the estimate lookup before
+  refusing them; it now returns 403 first for every role except Owner and Manager.
+- Customer-approval method and name had no length limit; now 50 and 200 characters.
+- The mechanic first-name rule split only on ordinary spaces; it now splits on any Unicode
+  white space.
+- A mechanic's task start/pause/complete could land on a task reassigned an instant earlier;
+  the repository now re-checks the assignment on the row it writes (409 on mismatch).
+**Still open:**
+- Invoice generation re-checks open repair tasks inside its transaction without a lock; a
+  task created in the last instant before commit could still sit on an invoiced job. Proven
+  only by a unit test; no integration race test.
+- The UI falls back to 15% / $500 until the garage profile has loaded; a garage with other
+  values could briefly see the default in a hint. The server is authoritative.
+- Frontend role gating (`frontend/lib/permissions.ts`) mirrors the backend role sets by hand;
+  both agree today (checked by the final QA gate) but no test would catch drift.
+- No integration test names the `awaiting_approval -> approved` role set specifically.
+- The customer-approval method is length-limited but not checked against a fixed list.
+- `GarageSettings` cap/threshold have no database range check (out-of-range values fail
+  safe); add validation with the settings editing screen.
+- Job and vehicle data sent to a mechanic still carries the internal `customerId`; it cannot
+  be used (every customer endpoint refuses mechanics). Staff-typed complaint and notes text
+  is visible to the assigned mechanic by design.
+- No Playwright journey covers cancelling or deleting a job.
+**Status:** Tracked.
 **Owner input needed?** No.

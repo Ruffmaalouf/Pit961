@@ -20,7 +20,19 @@ Read these before touching code, in roughly this order:
 - `IMPLEMENTATION_MAP.md`, `PROGRESS.md`, `TEST_STATUS.md`, `KNOWN_ISSUES.md` —
   live engineering tracking docs, updated continuously during implementation.
 
-## Tech stack (Phase 1)
+## Current status (as of 2026-12-11)
+
+- **Phase 1:** accepted (`FINAL_PHASE1_REPORT.md`).
+- **Phase 2** (`14_phase2_execution_plan.md`, owner-approved 2026-09-03): the Customer →
+  Vehicle → Job → Estimate → Repair Tasks/Parts → Invoice → Payment backend and screens are
+  implemented and committed on the active branch. The Phase 2 Final Company Gate passed on
+  2026-12-11 on local evidence (independent QA and Security gates both PASS); **GitHub CI has
+  not yet run on this work** and it is not merged to `main`. See `FINAL_PHASE2_REPORT.md`,
+  `PROGRESS.md`, `TEST_STATUS.md`, `KNOWN_ISSUES.md` and `company/COMPANY_STATE.md` for the
+  evidence.
+- No production deployment exists or is authorized. PIT961 OS is specification only.
+
+## Tech stack
 
 - **Backend:** ASP.NET Core 8 (modular monolith: Api / Application / Domain /
   Infrastructure), EF Core 8, PostgreSQL 15+.
@@ -54,8 +66,12 @@ future decision, not a Phase 1 task.
 ## Repository layout
 
 ```
-/backend    ASP.NET Core solution (Api / Application / Domain / Infrastructure), scaffolded in WP-2
-/frontend   React + TypeScript + Vite application, scaffolded in WP-8
+/backend    ASP.NET Core solution `GarageOS.sln`: GarageOS.Api / .Application / .Domain /
+            .Infrastructure, plus GarageOS.Tests/GarageOS.Tests.Unit and .Integration
+/frontend   React + TypeScript + Vite application (Vitest tests, Playwright e2e in e2e/)
+/scripts/ci CI guard scripts (placeholder-brand and Resend-boundary checks)
+/company    AI-company governance docs (roles, QA gates, COMPANY_STATE.md)
+/.github    GitHub Actions workflow (ci.yml)
 /*.md       Project documentation (see above)
 prototype.html / support.js   Canonical visual-design reference (DECISIONS.md #1)
 _archive/   Superseded local scripts — never committed (see .gitignore)
@@ -79,18 +95,25 @@ Trunk-based development on `main`:
 - Commit messages should reference the work package they implement (e.g.
   `WP-3: add garages/accounts schema and tenant-isolation tests`).
 
-## Getting started (once WP-2/WP-8 land)
+## Getting started
 
 ```
-# Backend
+# Backend (needs a reachable PostgreSQL 15+; see backend/README.md for configuration)
 cd backend
+dotnet tool restore
 dotnet restore
-dotnet run --project src/Api
+dotnet build
+dotnet run --project GarageOS.Api
+dotnet test GarageOS.sln        # integration tests need ConnectionStrings__IntegrationTestDb
+                                # and applied migrations; see TEST_STATUS.md
 
 # Frontend
 cd frontend
 npm install
-npm run dev
+npm run dev                     # dev server
+npm run build                   # typecheck + production build
+npm test                        # Vitest + React Testing Library
+npm run test:e2e                # Playwright against a running backend + dev server
 ```
 
 Local secrets (JWT signing key, Resend API key, DB connection strings with

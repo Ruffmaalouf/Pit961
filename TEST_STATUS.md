@@ -69,3 +69,143 @@ unrelated environmental flake noted under WP-5's row
 (`JwtValidationTests.Me_TamperedSignature_ReturnsUnauthorized` — intermittent under
 full-batch load, 100% reliable in isolation, not caused by any WP-5, WP-6, or WP-7
 change). See the per-WP rows above for the breakdown.
+
+---
+
+## Phase 2 test status (added 2026-12-11)
+
+**Scope of this section:** everything below that is not in a Phase 1 row above exists in
+commits on branch `claude/quizzical-bose-998975` (pushed, not merged to `main`; these lines were first written while the work was uncommitted)
+(P2-WP5 backend and P2-WP4 are the exceptions: they are in git history, `869de76` and
+`8cb58b8`/`09b7087`). The counts were produced locally on 2026-12-11 and have **not** been
+reproduced on GitHub Actions or on PostgreSQL 15.
+
+### Counts (local, 2026-12-11)
+
+| Suite | Result | Baseline at session start |
+|-------|--------|---------------------------|
+| `GarageOS.Tests.Unit` | `513` passed, 0 failed, 0 skipped | 173 |
+| `GarageOS.Tests.Integration` | `738` passed, 0 failed, 0 skipped | 258 |
+| Frontend Vitest + RTL (`npm test`) | `568` passed | 148 |
+| Playwright e2e (`npm run test:e2e`) | `14` of `14` passed | 8 |
+
+These are the dispatcher's runs on the final code (after the fixes that followed the Final
+Company Gate). The final independent QA gate ran the suites itself one step earlier, before
+those last fixes, and reported 499 unit + 733 integration + 568 Vitest, 0 failed, with the
+concurrency-heavy classes (`Concurrency`, `InvoiceConcurrencyTests`,
+`EstimateStateRecheckTests`, `MechanicScopingApiTests`) repeated twice more with no
+flakiness. The Playwright run is the dispatcher's own; QA read every spec but did not run it.
+
+Other checks run: backend build 0 warnings / 0 errors; `dotnet ef migrations
+has-pending-model-changes` clean; frontend `npm run build` (typecheck + Vite build) passes;
+both CI guard scripts (`scripts/ci/check-no-legacy-brand.sh`,
+`scripts/ci/check-no-resend-outside-service.sh`) pass; final screens checked by screenshot at
+1440px and 375px (no horizontal overflow) and compared with the rendered `prototype.html`
+(`docs/phase2-checkpoints/`).
+
+Environment: Windows 11, .NET SDK 10 targeting net8.0, Node 22, a throwaway local
+PostgreSQL **18** instance (no Docker/Testcontainers/InMemory). The e2e run used a real
+backend in `Development` (dev seed) + real PostgreSQL + the Vite dev server, in CI mode
+with the CI-equivalent rate-limit settings.
+
+### What was NOT run
+
+- **GitHub Actions CI** has not run on this work, including the
+  `.github/workflows/ci.yml` change (rate-limit variables on the e2e job). The branch is
+  pushed, but the workflow runs only on a pull request against `main` (or a push to `main`).
+- **PostgreSQL 15** (the CI version) was not used locally; results are from PostgreSQL 18.
+- The small fixes made after the Final Company Gate (`KNOWN_ISSUES.md` KI-37, "Fixed after
+  the gates") are covered by the counts above and by new tests, but were not independently
+  re-reviewed; the gates themselves passed before them with no finding above LOW (Security)
+  and one MAJOR usability mismatch (QA), which is the first of those fixes.
+- The Owner has not personally viewed the Milestone 3 and 4 screens; the visual checkpoints
+  were performed by the Dispatcher under the Owner's delegation (`DECISIONS.md` #13).
+- The Security gate was a read-only review (it ran no tests, by design, while QA used the
+  test database).
+
+### Suite inventory
+
+**Unit (`backend/GarageOS.Tests/GarageOS.Tests.Unit`)**
+- `Authorization/` -- `DiscountLimitHandlerTests`, `EstimateApprovalThresholdHandlerTests`
+  (15.00%/15.01% and $500.00/$500.01 boundaries).
+- `Estimates/` -- `EstimateDiscountServiceTests`, `EstimateApprovalServiceTests`,
+  `MoneyRoundingAndBillingTests` (one rounding rule, approved-line billing).
+- `Jobs/` -- `JobManagementServiceTests`, `JobStatusServiceTests` (state machine, role gating).
+- `RepairTasks/`, `JobParts/` -- `RepairTaskServiceTests`, `JobPartServiceTests`.
+- `Invoices/` -- `InvoiceServiceTests`, `PaymentServiceTests`, `PaymentReconciliationTests`.
+- `MoneyVisibilityTests`, `RequestValidationTests`.
+- `Architecture/` -- source-scan boundary tests proving sole writers per aggregate:
+  `Customer`/`Vehicle`/`Estimate`/`Job`/`RepairTask`/`JobPart`/`Invoice`/`Payment`
+  `MutationBoundaryTests`, `GarageInsertBoundaryTests`,
+  `TrackerStateAndBulkWriteBoundaryTests`, `AuthorizationAttributeMisuseTests`,
+  `ConfigControllerDependencySurfaceTests`; plus the scanner's own tests
+  `SourceScanUtilitiesTests` and `RawSqlScanRegressionTests` (proves raw-SQL patterns
+  actually match after the P2-WP7 masking fix, for every boundary suite).
+- Phase 1 unit suites listed in the rows above are unchanged.
+
+**Integration (`backend/GarageOS.Tests/GarageOS.Tests.Integration`, real PostgreSQL)**
+- Resource API tests: `Customers/`, `Vehicles/`, `Jobs/`, `Estimates/`, `RepairTasks/`
+  (incl. `WorkItemJobCouplingApiTests`), `JobParts/`, `Invoices/`
+  (`InvoicesApiTests`, `InvoiceApprovedLinesApiTests`, `InvoiceConcurrencyTests`), `Users/`.
+- `TenantIsolation/` -- one file per tenant-owned resource including
+  `InvoicesTenantIsolationTests`, `PaymentsTenantIsolationTests`,
+  `PaymentIntentsTenantIsolationTests`, `JobHistoryTenantIsolationTests`, plus
+  `ClientSuppliedGarageIdHttpTests` (HTTP-level) and the Phase 1 meta-tests.
+- `Hardening/` -- `RoleGatingApiTests`, `MoneyRedactionApiTests`,
+  `JobApprovalGateApiTests`, `CrossEntityIntegrityApiTests`, `RequestValidationApiTests`,
+  `RequestBodyProblemDetailsTests`, `CorrectnessFixesApiTests`, `GarageProfileApiTests`,
+  `ApiRouteCoverageTests`.
+- `Concurrency/HttpConcurrencyConflictTests` -- HTTP-level races (409s, no lost updates).
+- `Schema/SchemaCatalogTests` -- catalog-level assertions that Phase 2 invoice/payment/
+  payment-intent indexes, CHECK constraints, FKs and defaults exist post-migration (KI-9
+  rider), plus the `garages` index pair.
+- `Auth/` -- Phase 1 suite plus `AuthHardeningGapTests` (cookie attributes, lockout expiry,
+  `alg: none`).
+- Parallel job-number allocation test in `Jobs/JobsApiTests`.
+
+**Frontend Vitest + RTL (`frontend/**/__tests__`)** -- app/routing, auth (`LoginForm`,
+`ProtectedRoute` return-to-page), customers (list, detail, form), vehicles form, jobs
+(intake, detail), floor (`FloorPage`, `FloorShopHall`), estimates (`EstimateSection`),
+repair tasks, job parts, team (`useMechanics`), garage profile, invoice detail, Money page,
+app shell, plus unit tests for `lib/` (`permissions`, `format`, `conflict`, `safe-url`),
+`validation/` (`estimateForm`, `workItemForms`), `types/` (work-item transitions) and
+`services/apiClient`.
+
+**Playwright e2e (`frontend/e2e`)** -- `login`, `navigation-layout`,
+`milestone1-journey` (customer -> vehicle -> job -> floor), `milestone2-journey`
+(estimate, discount cap, $500 routing, Owner clear, customer decision, re-quote, plus a
+per-line approval journey), `milestone3-journey` (repair tasks and parts),
+`milestone4-journey` (invoice, two payments, close, Paid on Money; manager not offered Void, owner voids an unpaid invoice). All run against the real
+stack; no mocks.
+
+### How to run locally
+
+Prerequisites: .NET 8-compatible SDK, Node 22, a reachable PostgreSQL (CI uses 15) with a
+**dedicated** integration-test database. No Docker.
+
+```
+# 1. Point the integration fixture at your test database (never commit the value).
+#    Override order is documented in IntegrationTestFixture.cs; appsettings.Integration.json
+#    only holds a credential-free default.
+export ConnectionStrings__IntegrationTestDb="<your connection string>"
+
+# 2. Apply migrations FIRST (the fixture now throws if the public schema has no tables):
+cd backend   # ef needs the app connection string; point it at the same test database (see ci.yml env). Run `dotnet tool restore` first.
+dotnet ef database update --context AppDbContext --project GarageOS.Infrastructure/GarageOS.Infrastructure.csproj --startup-project GarageOS.Api/GarageOS.Api.csproj
+dotnet ef database update --context PlatformDbContext --project GarageOS.Infrastructure/GarageOS.Infrastructure.csproj --startup-project GarageOS.Api/GarageOS.Api.csproj
+
+# 3. Backend tests
+dotnet test GarageOS.sln   # still in backend/
+
+# 4. Frontend
+cd ../frontend && npm ci && npm run build && npm test
+
+# 5. e2e: start the backend in Development (dev seed) and `npm run dev`, then
+#    npm run test:e2e   (set RateLimiting__AuthLogin__PermitLimit and
+#    RateLimiting__AuthRefresh__PermitLimit to 1000 for the backend process, as CI does,
+#    or the Development default of 5 logins / 60 s throttles the suite)
+```
+
+The exact `dotnet ef` arguments (project, startup project, connection source) are in the
+migration steps of `.github/workflows/ci.yml`; the commands above are a summary, not a
+substitute.
