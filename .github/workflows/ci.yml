@@ -229,6 +229,15 @@ jobs:
       # Resend account, not a secret, safe to commit in plaintext.
       Resend__ApiKey: "re_ci_e2e_placeholder_not_a_real_key"
       Resend__FromAddress: "ci-e2e@pit961.invalid"
+      # The e2e suite signs in once per journey from a single runner IP. With
+      # the Development fallback of 5 logins per 60s (Program.cs) the suite is
+      # throttled as soon as it holds more than five journeys -- reproduced
+      # locally: the sixth login is redirected back to /login. These generous
+      # limits apply to this ephemeral e2e job only, mirroring
+      # appsettings.Testing.json; the limiter itself stays on and its
+      # enforcement is proven separately by RateLimitingTests.cs.
+      RateLimiting__AuthLogin__PermitLimit: "1000"
+      RateLimiting__AuthRefresh__PermitLimit: "1000"
 
     steps:
       - name: Checkout
