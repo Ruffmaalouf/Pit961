@@ -5,9 +5,11 @@ import { AuthLayout } from '@/layouts/AuthLayout';
 import { CustomerDetailPage } from '@/pages/customers/CustomerDetailPage';
 import { CustomersListPage } from '@/pages/customers/CustomersListPage';
 import { FloorPage } from '@/pages/FloorPage';
+import { InvoiceDetailPage } from '@/pages/invoices/InvoiceDetailPage';
 import { JobDetailPage } from '@/pages/jobs/JobDetailPage';
 import { JobIntakePage } from '@/pages/jobs/JobIntakePage';
 import { LoginPage } from '@/pages/LoginPage';
+import { MoneyPage } from '@/pages/money/MoneyPage';
 
 /**
  * Route table. Kept as a plain <Routes> tree (not createBrowserRouter) so the
@@ -22,6 +24,10 @@ import { LoginPage } from '@/pages/LoginPage';
  * endpoint (P2-WP3 exposes floor-board + per-job reads, not a jobs index), so
  * there is nothing real to render there. "/jobs/new" and "/jobs/:id" are real
  * screens; only the bare index path is a redirect.
+ *
+ * P2-WP6: "/money" lists invoices and "/invoices/:id" is the invoice
+ * document; bare "/invoices" redirects to "/money". Both pages render a
+ * no-access state themselves for roles without invoice access (mechanics).
  */
 export function AppRoutes() {
   return (
@@ -40,6 +46,9 @@ export function AppRoutes() {
           <Route path="/jobs/new" element={<JobIntakePage />} />
           <Route path="/jobs/:id" element={<JobDetailPage />} />
           <Route path="/jobs" element={<Navigate to="/floor" replace />} />
+          <Route path="/money" element={<MoneyPage />} />
+          <Route path="/invoices/:id" element={<InvoiceDetailPage />} />
+          <Route path="/invoices" element={<Navigate to="/money" replace />} />
         </Route>
       </Route>
 

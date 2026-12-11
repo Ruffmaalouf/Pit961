@@ -5,6 +5,8 @@ import { NavGlyph } from '@/components/nav-glyph';
 import { Button } from '@/components/ui/button';
 import { logoutSession } from '@/features/auth/session';
 import { NAV_ITEMS } from '@/layouts/nav-items';
+import { useGarageProfile } from '@/hooks/useGarageProfile';
+import { canViewCustomers, canViewInvoices } from '@/lib/permissions';
 import { useAuthStore } from '@/stores/authStore';
 import { useBrandingStore } from '@/stores/brandingStore';
 import { useCrumbStore } from '@/stores/crumbStore';
@@ -23,9 +25,10 @@ import '@/app/styles/atelier.css';
  * This is a tenant surface. Platform-admin capabilities are a separate role
  * and domain and must never be merged into this shell.
  */
-const WIRED_PATHS = new Set(['/floor', '/jobs', '/customers']);
+const WIRED_PATHS = new Set(['/floor', '/jobs', '/customers', '/money']);
 
 export function AppShellLayout() {
+  useGarageProfile();
   const [compact, setCompact] = useState(() => {
     try {
       const saved = localStorage.getItem('pit961.navigation.compact');
@@ -89,6 +92,15 @@ export function AppShellLayout() {
   );
   const user = useAuthStore((state) => state.user);
   const pageCrumb = useCrumbStore((state) => state.crumb);
+  // Permission matrix: invoices/payments are "None" for technicians, i.e. not visible —
+  // the Money destination is left out of the rail entirely for them.
+  // Customers are likewise not offered to technicians (D4): they name a job's customer from the job itself.
+  const navItems = NAV_ITEMS.filter(
+    (item) =>
+      (item.key !== 'money' || canViewInvoices(user?.role)) &&
+      (item.key !== 'customers' || canViewCustomers(user?.role)),
+  );
+  const groupStartKey = navItems.some((item) => item.key === 'money') ? 'money' : 'parts';
   const activeNavLabel = NAV_ITEMS.find((item) => location.pathname.startsWith(item.path))?.label;
   const crumb = pageCrumb ?? activeNavLabel?.toUpperCase() ?? 'GARAGEOS';
   const initials = user?.name.split(/\s+/).map(word => word[0]).slice(0, 2).join('') ?? '—';
@@ -118,8 +130,9 @@ export function AppShellLayout() {
 
         <div className="rail-section-label">WORKSPACE</div>
         <ul className="rail-menu" id="garage-navigation-items">
-          {NAV_ITEMS.map((item) => {
-            const active = location.pathname.startsWith(item.path);
+          {navItems.map((item) => {
+            const active = location.pathname.startsWith(item.path)
+              || (item.key === 'money' && location.pathname.startsWith('/invoices'));
             const wired = WIRED_PATHS.has(item.path);
             const railClassName = `rail-item${active ? ' is-active' : ''}${wired ? '' : ' is-unavailable'}`;
             const railContent = (
@@ -131,7 +144,7 @@ export function AppShellLayout() {
               </>
             );
             return (
-              <li key={item.key} className={item.key === 'money' ? 'rail-group-start' : ''}>
+              <li key={item.key} className={item.key === groupStartKey ? 'rail-group-start' : ''}>
                 {wired ? (
                   <Link
                     to={item.path}

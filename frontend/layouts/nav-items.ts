@@ -1,7 +1,8 @@
 /**
  * Nav rail items for the garage-tenant shell.
  *
- * Floor, Jobs and Customers are wired; remaining sections are explicitly
+ * Floor, Jobs, Customers and Money are wired (Money is hidden for roles
+ * without invoice access); remaining sections are explicitly
  * marked unavailable in the shell. There is deliberately no Settings item.
  * Platform-admin navigation is a separate surface and is not represented here.
  */

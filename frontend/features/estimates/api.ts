@@ -35,7 +35,7 @@ export function replaceEstimateItems(id: string, request: ReplaceEstimateItemsRe
 
 /**
  * The ONLY way DiscountAmount/Total change. A 403 here is a real, expected
- * outcome (a Manager over the 15% cap) — never a bug; callers must catch
+ * outcome (a Manager over the garage discount cap) — never a bug; callers must catch
  * ApiError({status: 403}) and surface it, not treat it as a crash. A 409 is
  * also expected (someone else's write landed first) — re-fetch, never retry
  * blindly on top of stale numbers.
@@ -44,7 +44,7 @@ export function applyDiscount(id: string, request: ApplyDiscountRequest): Promis
   return apiClient.post<EstimateDto>(ESTIMATE_ENDPOINTS.discount(id), request, { auth: true });
 }
 
-/** Routes to "sent" or, above the $500 subtotal threshold, to
+/** Routes to "sent" or, above the garage approval threshold, to
  * "pending_owner_approval" — always a 200 either way; the UI reads the
  * returned Status to know which one happened. */
 export function submitEstimate(id: string): Promise<EstimateDto> {

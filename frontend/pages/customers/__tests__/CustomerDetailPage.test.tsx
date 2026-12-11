@@ -113,6 +113,13 @@ describe('CustomerDetailPage', () => {
     renderPage('owner');
 
     expect(await screen.findByTestId('customer-detail-error')).toBeInTheDocument();
+
+    mockedGetDetail.mockResolvedValue(makeDetail());
+    await userEvent.click(screen.getByRole('button', { name: /try again/i }));
+
+    expect(await screen.findByText('Amir Haddad')).toBeInTheDocument();
+    expect(screen.queryByTestId('customer-detail-error')).toBeNull();
+    expect(mockedGetDetail).toHaveBeenCalledTimes(2);
   });
 
   it('renders the customer, their vehicles and job history', async () => {
@@ -126,32 +133,107 @@ describe('CustomerDetailPage', () => {
     expect(screen.getByText('USD 60.00')).toBeInTheDocument();
   });
 
-  it('only shows the delete action to owner/manager roles, matching backend role authority', async () => {
-    mockedGetDetail.mockResolvedValue(makeDetail());
-    renderPage('staff');
+  it('only shows the delete action to the owner (D1), per role', async () => {
+    for (const role of ['advisor', 'manager', 'accountant']) {
+      mockedGetDetail.mockResolvedValue(makeDetail());
+      renderPage(role);
+      await screen.findByText('Amir Haddad');
+      expect(screen.queryByTestId('delete-customer-button')).toBeNull();
+      cleanup();
+      vi.clearAllMocks();
+    }
 
-    await screen.findByText('Amir Haddad');
-    expect(screen.queryByTestId('delete-customer-button')).toBeNull();
-
-    cleanup();
-    vi.clearAllMocks();
     mockedGetDetail.mockResolvedValue(makeDetail());
-    renderPage('manager');
+    renderPage('owner');
 
     await screen.findByText('Amir Haddad');
     expect(screen.getByTestId('delete-customer-button')).toBeInTheDocument();
   });
 
-  it('soft-deletes the customer and navigates back to the list on confirmation', async () => {
+  it('shows a permission state to a mechanic and never calls the customer endpoint (D4)', async () => {
+    mockedGetDetail.mockResolvedValue(makeDetail());
+    renderPage('mechanic');
+
+    expect(await screen.findByTestId('customer-no-access')).toBeInTheDocument();
+    expect(mockedGetDetail).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(/Amir|111 222/);
+  });
+
+  it('asks for confirmation naming the customer before soft-deleting, and does nothing if cancelled', async () => {
+    mockedGetDetail.mockResolvedValue(makeDetail());
+    renderPage('owner');
+
+    await screen.findByText('Amir Haddad');
+    await userEvent.click(screen.getByTestId('delete-customer-button'));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('Delete Amir Haddad?');
+    expect(dialog).toHaveTextContent(/history|kept/i);
+    expect(mockedSoftDelete).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole('button', { name: /keep customer/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(mockedSoftDelete).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('customers-list-stub')).toBeNull();
+  });
+
+  it('soft-deletes the customer and navigates back to the list once the confirmation is accepted', async () => {
     mockedGetDetail.mockResolvedValue(makeDetail());
     mockedSoftDelete.mockResolvedValue({ hadOpenJobs: false });
     renderPage('owner');
 
     await screen.findByText('Amir Haddad');
     await userEvent.click(screen.getByTestId('delete-customer-button'));
+    await userEvent.click(await screen.findByTestId('confirm-delete-customer'));
 
     expect(await screen.findByTestId('customers-list-stub')).toBeInTheDocument();
     expect(mockedSoftDelete).toHaveBeenCalledWith('c-1');
+  });
+
+  it('shows the server error inside the dialog and keeps it open when the delete is refused', async () => {
+    mockedGetDetail.mockResolvedValue(makeDetail());
+    mockedSoftDelete.mockRejectedValue(new ApiError({ status: 403, title: 'Not allowed to delete customers.' }));
+    renderPage('owner');
+
+    await screen.findByText('Amir Haddad');
+    await userEvent.click(screen.getByTestId('delete-customer-button'));
+    await userEvent.click(await screen.findByTestId('confirm-delete-customer'));
+
+    const failure = await screen.findByTestId('delete-customer-error');
+    expect(failure).toHaveTextContent('Not allowed to delete customers.');
+    expect(screen.getByRole('dialog')).toContainElement(failure);
+    // The dialog stays usable: the action can be retried or abandoned.
+    expect(screen.getByTestId('confirm-delete-customer')).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Keep customer' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it.each(['accountant'])(
+    'hides the edit, add-vehicle, edit-vehicle and new-job controls from a %s (view-only)',
+    async (role) => {
+      mockedGetDetail.mockResolvedValue(makeDetail());
+      renderPage(role);
+
+      await screen.findByText('Amir Haddad');
+      expect(screen.queryByTestId('edit-customer-button')).toBeNull();
+      expect(screen.queryByTestId('add-vehicle-button')).toBeNull();
+      expect(screen.queryByTestId('edit-vehicle-v-1')).toBeNull();
+      expect(screen.queryByTestId('new-job-for-vehicle-v-1')).toBeNull();
+      expect(screen.queryByTestId('delete-customer-button')).toBeNull();
+      // Reads stay open.
+      expect(screen.getByTestId('vehicle-card-v-1')).toBeInTheDocument();
+    },
+  );
+
+  it.each(['owner', 'manager', 'advisor'])('shows the write controls to a %s', async (role) => {
+    mockedGetDetail.mockResolvedValue(makeDetail());
+    renderPage(role);
+
+    await screen.findByText('Amir Haddad');
+    expect(screen.getByTestId('edit-customer-button')).toBeInTheDocument();
+    expect(screen.getByTestId('add-vehicle-button')).toBeInTheDocument();
+    expect(screen.getByTestId('edit-vehicle-v-1')).toBeInTheDocument();
+    expect(screen.getByTestId('new-job-for-vehicle-v-1')).toBeInTheDocument();
   });
 
   it('edits the customer and refreshes the detail from the server', async () => {
@@ -229,5 +311,29 @@ describe('CustomerDetailPage', () => {
     expect(warning).toHaveTextContent('Nadia Fares');
     expect(mockedCreateVehicle).toHaveBeenCalledWith(expect.objectContaining({ customerId: 'c-1' }));
     await waitFor(() => expect(mockedGetDetail).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('CustomerDetailPage — balanceSummary redacted (null)', () => {
+  it('renders the customer without any balance KPIs, NaN or zero placeholders', async () => {
+    mockedGetDetail.mockResolvedValue(
+      makeDetail({
+        balanceSummary: null,
+        jobsHistory: {
+          recentJobs: [
+            { jobId: 'j-1', jobNumber: 'J-000001', vehiclePlate: '123456', status: 'checked_in', openedAt: '2026-01-05T00:00:00.000Z', closedAt: null, invoiceTotal: null },
+          ],
+          totalJobCount: 1,
+          moreAvailable: false,
+        },
+      }),
+    );
+    renderPage('advisor');
+    await screen.findByText(/Amir/);
+    expect(screen.queryByText('TOTAL INVOICED')).toBeNull();
+    expect(screen.queryByText('TOTAL PAID')).toBeNull();
+    expect(screen.queryByText('OUTSTANDING')).toBeNull();
+    expect(screen.getByText('VEHICLES')).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/NaN|USD|0\.00/);
   });
 });

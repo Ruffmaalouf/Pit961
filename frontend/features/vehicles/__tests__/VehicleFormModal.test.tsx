@@ -119,6 +119,13 @@ describe('VehicleFormModal', () => {
     expect(warning).toHaveTextContent('Nadia Fares');
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
 
+    // The vehicle already exists: the form is locked and only "Done" remains.
+    expect(screen.getByLabelText(/plate number/i)).toBeDisabled();
+    expect(screen.getByLabelText(/^make$/i)).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /add vehicle/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull();
+    expect(mockedCreate).toHaveBeenCalledTimes(1);
+
     await userEvent.click(screen.getByRole('button', { name: /done/i }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
@@ -139,6 +146,37 @@ describe('VehicleFormModal', () => {
       expect(mockedUpdate).toHaveBeenCalledWith('v-1', expect.objectContaining({ make: 'Honda', model: 'Civic' })),
     );
     expect(onSaved).toHaveBeenCalledWith(existing);
+  });
+
+  it('sends back the stored values of fields the form does not show, so an edit does not erase them', async () => {
+    const existing = makeVehicle({
+      engine: '2.0L I4',
+      engineCode: 'K20C2',
+      transmission: 'CVT',
+      drivetrain: 'FWD',
+      fuelType: 'petrol',
+    });
+    mockedUpdate.mockResolvedValue(withNoDuplicate(existing));
+
+    render(<VehicleFormModal open onOpenChange={vi.fn()} customerId="c-1" vehicle={existing} onSaved={vi.fn()} />);
+
+    const color = screen.getByLabelText(/^color$/i);
+    await userEvent.type(color, 'Silver');
+    await userEvent.click(screen.getByRole('button', { name: /save changes/i }));
+
+    await waitFor(() =>
+      expect(mockedUpdate).toHaveBeenCalledWith(
+        'v-1',
+        expect.objectContaining({
+          color: 'Silver',
+          engine: '2.0L I4',
+          engineCode: 'K20C2',
+          transmission: 'CVT',
+          drivetrain: 'FWD',
+          fuelType: 'petrol',
+        }),
+      ),
+    );
   });
 
   it('shows the server ProblemDetails title in the error banner when the save fails', async () => {

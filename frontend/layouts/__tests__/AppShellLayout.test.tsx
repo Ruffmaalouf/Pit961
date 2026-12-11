@@ -8,9 +8,11 @@ import { resetAuthStore, useAuthStore } from '@/stores/authStore';
 import { resetBrandingStore, useBrandingStore } from '@/stores/brandingStore';
 import { getFloorBoard } from '@/features/jobs/api';
 import { searchCustomers } from '@/features/customers/api';
+import { loadGarageProfile, resetGarageProfile } from '@/features/garage/api';
 
 vi.mock('@/features/jobs/api', () => ({ getFloorBoard: vi.fn() }));
 vi.mock('@/features/customers/api', () => ({ searchCustomers: vi.fn() }));
+vi.mock('@/features/garage/api', () => ({ loadGarageProfile: vi.fn().mockResolvedValue(undefined), resetGarageProfile: vi.fn() }));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -29,6 +31,14 @@ function mountShell() {
 }
 
 describe('prototype shell interactions', () => {
+  it('loads the garage profile once when the shell mounts and resets it when the shell unmounts (logout)', () => {
+    const { unmount } = mountShell();
+    expect(loadGarageProfile).toHaveBeenCalledTimes(1);
+    expect(resetGarageProfile).not.toHaveBeenCalled();
+    unmount();
+    expect(resetGarageProfile).toHaveBeenCalledTimes(1);
+  });
+
   it('opens search with Ctrl K and navigates to a returned garage job', async () => {
     const user = userEvent.setup();
     vi.mocked(getFloorBoard).mockResolvedValue({ columns: [{ status: 'in_progress', cards: [{ jobId: 'job-1', jobNumber: 'J-000001', vehicleDisplay: 'BMW 328i · A12345', customerDisplayName: 'John Smith', primaryMechanicId: null, primaryMechanicName: null, checkedInAt: new Date().toISOString(), promisedAt: null, customerWaiting: false, overnight: false, isWarrantyReturn: false, statusUpdatedAt: new Date().toISOString() }] }] });
@@ -83,8 +93,36 @@ describe('prototype shell interactions', () => {
 
   it('keeps unfinished navigation visibly unavailable instead of linking to missing screens', () => {
     mountShell();
-    expect(screen.getByTestId('nav-item-money')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByTestId('nav-item-parts')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('link', { name: 'Parts' })).toBeNull();
+  });
+
+  // P2-WP6: Money is a real screen now (previously asserted aria-disabled above).
+  it.each(['owner', 'manager', 'advisor', 'accountant'])('links Money to /money for a %s', (role) => {
+    useAuthStore.setState({ user: makeUser({ role }) });
+    mountShell();
+    expect(screen.getByTestId('nav-item-money')).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByRole('link', { name: 'Money' })).toHaveAttribute('href', '/money');
+  });
+
+  it('does not offer Money to a technician, whose invoice access is "None"', () => {
+    useAuthStore.setState({ user: makeUser({ role: 'mechanic' }) });
+    mountShell();
+    expect(screen.queryByTestId('nav-item-money')).toBeNull();
     expect(screen.queryByRole('link', { name: 'Money' })).toBeNull();
+    // D4: technicians do not get the Customers destination either.
+    expect(screen.queryByTestId('nav-item-customers')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Customers' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Floor' })).toBeInTheDocument();
+  });
+
+  it('keeps Customers in the rail for the office roles', () => {
+    for (const role of ['owner', 'manager', 'advisor', 'accountant']) {
+      useAuthStore.setState({ user: makeUser({ role }) });
+      mountShell();
+      expect(screen.getByRole('link', { name: 'Customers' })).toBeInTheDocument();
+      cleanup();
+    }
   });
 
   it('pauses decorative motion and remembers the choice after remounting', async () => {

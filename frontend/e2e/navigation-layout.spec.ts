@@ -54,7 +54,9 @@ test('navigation preference, short screens and mobile layout remain usable', asy
   await expect(sidebar).toHaveAttribute('data-compact', 'false');
   await page.getByTestId('nav-item-customers').scrollIntoViewIfNeeded();
   await expect(page.getByTestId('nav-item-customers')).toHaveAttribute('aria-current', 'page');
-  await expect(page.getByTestId('nav-item-money')).toHaveAttribute('aria-disabled', 'true');
+  // P2-WP6: Money is a live destination for the owner; unbuilt sections stay disabled.
+  await expect(page.getByTestId('nav-item-money')).toHaveAttribute('href', '/money');
+  await expect(page.getByTestId('nav-item-parts')).toHaveAttribute('aria-disabled', 'true');
   await page.getByTestId('nav-item-floor').click();
   const hall = page.getByRole('region', { name: 'Shop hall', exact: true });
   await expect(hall).toBeVisible();

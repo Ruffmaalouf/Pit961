@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -12,9 +12,13 @@ import { Textarea } from '@/components/ui/textarea';
 import { CustomerFormModal } from '@/features/customers/CustomerFormModal';
 import * as customersApi from '@/features/customers/api';
 import * as jobsApi from '@/features/jobs/api';
+import { TechnicianSelect } from '@/features/team/TechnicianSelect';
+import { useMechanics } from '@/features/team/useMechanics';
 import { VehicleFormModal } from '@/features/vehicles/VehicleFormModal';
 import { useCrumb } from '@/hooks/useCrumb';
+import { canManageJobs } from '@/lib/permissions';
 import { ApiError } from '@/services/apiClient';
+import { useAuthStore } from '@/stores/authStore';
 import type { CustomerListItemDto, VehicleSummaryDto } from '@/types/api';
 import {
   emptyJobIntakeFormValues,
@@ -23,6 +27,8 @@ import {
   type JobIntakeFormErrors,
 } from '@/validation/jobForm';
 import './jobs.css';
+
+const GENERIC_ERROR = 'Something went wrong. Please try again.';
 
 /**
  * Real Create Job workflow: select-or-create Customer, select-or-create
@@ -42,75 +48,139 @@ export function JobIntakePage() {
   const promisedId = useId();
   const overnightNoteId = useId();
 
+  const role = useAuthStore((state) => state.user?.role);
+  const canCreate = canManageJobs(role);
+
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerResults, setCustomerResults] = useState<CustomerListItemDto[]>([]);
+  // idle: nothing searched; loading/done/error describe the latest search so an
+  // empty result and a failed search are never confused.
+  const [searchState, setSearchState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
+  const [searchRetry, setSearchRetry] = useState(0);
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerListItemDto | null>(null);
   const [isNewCustomerOpen, setIsNewCustomerOpen] = useState(false);
+  const [prefillError, setPrefillError] = useState<string | null>(null);
+  const [prefillLoading, setPrefillLoading] = useState(false);
 
   const [vehicles, setVehicles] = useState<VehicleSummaryDto[] | null>(null);
+  const [vehiclesError, setVehiclesError] = useState<string | null>(null);
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
   const [isNewVehicleOpen, setIsNewVehicleOpen] = useState(false);
 
   const [values, setValues] = useState(emptyJobIntakeFormValues());
+  // Technicians are optional: if the list fails to load the job is still created, unassigned.
+  const [primaryMechanicId, setPrimaryMechanicId] = useState('');
+  const [secondaryMechanicId, setSecondaryMechanicId] = useState('');
+  const { mechanics, error: mechanicsError } = useMechanics(canCreate);
+  const primaryMechanicFieldId = useId();
+  const secondaryMechanicFieldId = useId();
   const [fieldErrors, setFieldErrors] = useState<JobIntakeFormErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Bumped on every change of the selected customer: a vehicle/prefill response
+  // that belongs to a previous selection is ignored when it finally arrives.
+  const selectionSeq = useRef(0);
+
+  const loadVehicles = useCallback((customerId: string) => {
+    const seq = ++selectionSeq.current;
+    setVehicles(null);
+    setVehiclesError(null);
+    customersApi
+      .listVehiclesForCustomer(customerId)
+      .then((list) => {
+        if (seq === selectionSeq.current) setVehicles(list);
+      })
+      .catch((err) => {
+        if (seq === selectionSeq.current) {
+          setVehiclesError(err instanceof ApiError ? err.title : GENERIC_ERROR);
+        }
+      });
+  }, []);
+
+  const loadDeepLink = useCallback((customerId: string, vehicleId: string | null) => {
+    const seq = ++selectionSeq.current;
+    setPrefillError(null);
+    setPrefillLoading(true);
+    customersApi
+      .getCustomerDetail(customerId)
+      .then((detail) => {
+        if (seq !== selectionSeq.current) return;
+        setPrefillLoading(false);
+        setSelectedCustomer({
+          id: detail.customer.id,
+          firstName: detail.customer.firstName,
+          lastName: detail.customer.lastName,
+          phone: detail.customer.phone,
+          email: detail.customer.email,
+          isFleet: detail.customer.isFleet,
+          vehicleCount: detail.vehicles.length,
+          createdAt: detail.customer.createdAt,
+        });
+        setVehicles(detail.vehicles);
+        setVehiclesError(null);
+        // Only pre-select a vehicle that really belongs to this customer.
+        if (vehicleId && detail.vehicles.some((v) => v.id === vehicleId)) setSelectedVehicleId(vehicleId);
+      })
+      .catch((err) => {
+        if (seq !== selectionSeq.current) return;
+        setPrefillLoading(false);
+        setPrefillError(err instanceof ApiError ? err.title : GENERIC_ERROR);
+      });
+  }, []);
+
   // Deep-link support: Customer Detail's "New job" link supplies both ids.
+  // Deliberately runs once on mount only — this is an initial deep-link, not a live sync.
   useEffect(() => {
     const customerId = searchParams.get('customerId');
-    const vehicleId = searchParams.get('vehicleId');
-    if (!customerId) return;
-
-    customersApi.getCustomerDetail(customerId).then((detail) => {
-      setSelectedCustomer({
-        id: detail.customer.id,
-        firstName: detail.customer.firstName,
-        lastName: detail.customer.lastName,
-        phone: detail.customer.phone,
-        email: detail.customer.email,
-        isFleet: detail.customer.isFleet,
-        vehicleCount: detail.vehicles.length,
-        createdAt: detail.customer.createdAt,
-      });
-      setVehicles(detail.vehicles);
-      if (vehicleId) setSelectedVehicleId(vehicleId);
-    });
-    // Deliberately runs once on mount only — this is an initial deep-link, not a live sync.
+    if (canCreate && customerId) loadDeepLink(customerId, searchParams.get('vehicleId'));
+    return () => {
+      selectionSeq.current += 1;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     if (!customerSearch.trim() || selectedCustomer) {
       setCustomerResults([]);
+      setSearchState('idle');
       return;
     }
     const controller = new AbortController();
+    setSearchState('loading');
     const timer = window.setTimeout(() => {
       customersApi
         .searchCustomers({ search: customerSearch.trim(), pageSize: 8, signal: controller.signal })
-        .then((res) => setCustomerResults(res.items))
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setCustomerResults(res.items);
+          setSearchState('done');
+        })
         .catch(() => {
-          if (!controller.signal.aborted) setCustomerResults([]);
+          if (controller.signal.aborted) return;
+          setCustomerResults([]);
+          setSearchState('error');
         });
     }, 200);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [customerSearch, selectedCustomer]);
+  }, [customerSearch, selectedCustomer, searchRetry]);
 
   function chooseCustomer(customer: CustomerListItemDto) {
     setSelectedCustomer(customer);
     setCustomerResults([]);
     setSelectedVehicleId('');
-    setVehicles(null);
-    customersApi.listVehiclesForCustomer(customer.id).then(setVehicles);
+    setPrefillError(null);
+    loadVehicles(customer.id);
   }
 
   function clearCustomer() {
+    selectionSeq.current += 1;
     setSelectedCustomer(null);
     setVehicles(null);
+    setVehiclesError(null);
     setSelectedVehicleId('');
   }
 
@@ -133,8 +203,8 @@ export function JobIntakePage() {
       const job = await jobsApi.createJob({
         customerId: formValues.customerId,
         vehicleId: formValues.vehicleId,
-        primaryMechanicId: null,
-        secondaryMechanicId: null,
+        primaryMechanicId: primaryMechanicId || null,
+        secondaryMechanicId: secondaryMechanicId || null,
         mileageAtIntake: values.mileageAtIntake.trim() ? Number(values.mileageAtIntake) : null,
         customerComplaint: values.customerComplaint.trim() || null,
         advisorNotes: values.advisorNotes.trim() || null,
@@ -153,6 +223,23 @@ export function JobIntakePage() {
       setFormError(error instanceof ApiError ? error.title : 'Something went wrong. Please try again.');
       setIsSubmitting(false);
     }
+  }
+
+  if (!canCreate) {
+    return (
+      <div className="job-intake-page">
+        <header className="job-intake-title">
+          <div><h1>Check in vehicle</h1><p>Customer → vehicle → work order</p></div>
+          <Link to="/floor" className="text-[12px] text-text-muted-1 hover:text-accent-primary">← Back to floor</Link>
+        </header>
+        <div className="job-panel mt-[18px] p-6" role="status" data-testid="job-intake-forbidden">
+          <p className="font-sans text-[14px] font-semibold text-text-primary">You don&apos;t have permission to check in vehicles.</p>
+          <p className="mt-1.5 font-sans text-[12.5px] text-text-muted-1">
+            Checking in a vehicle is done by an owner, manager or advisor. Ask one of them to open the job for you.
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -186,6 +273,40 @@ export function JobIntakePage() {
                 onChange={(e) => setCustomerSearch(e.target.value)}
                 data-testid="job-intake-customer-search"
               />
+              {prefillLoading ? (
+                <div className="mt-2 flex items-center gap-2 text-text-muted-2" data-testid="job-intake-prefill-loading">
+                  <Spinner /> <span className="font-sans text-[12.5px]">Loading customer…</span>
+                </div>
+              ) : null}
+              {prefillError ? (
+                <div role="alert" data-testid="job-intake-prefill-error" className="mt-2 flex items-center justify-between gap-3 rounded-control border border-status-critical bg-[var(--status-critical-soft)] px-3 py-2 font-sans text-[12.5px] text-status-critical">
+                  <span>Could not load the customer from the link: {prefillError}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const customerId = searchParams.get('customerId');
+                      if (customerId) loadDeepLink(customerId, searchParams.get('vehicleId'));
+                    }}
+                  >
+                    Try again
+                  </Button>
+                </div>
+              ) : null}
+              {searchState === 'error' ? (
+                <div role="alert" data-testid="job-intake-search-error" className="mt-2 flex items-center justify-between gap-3 rounded-control border border-status-critical bg-[var(--status-critical-soft)] px-3 py-2 font-sans text-[12.5px] text-status-critical">
+                  <span>The customer search failed.</span>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setSearchRetry((n) => n + 1)}>
+                    Try again
+                  </Button>
+                </div>
+              ) : null}
+              {searchState === 'done' && customerResults.length === 0 ? (
+                <p className="mt-2 font-sans text-[12.5px] text-text-muted-1" data-testid="job-intake-no-customers">
+                  No customers match &ldquo;{customerSearch.trim()}&rdquo;.
+                </p>
+              ) : null}
               {customerResults.length > 0 ? (
                 <div className="mt-2 overflow-hidden rounded-control border border-border-subtle">
                   {customerResults.map((customer) => (
@@ -217,7 +338,14 @@ export function JobIntakePage() {
           <div className="job-panel">
             <div className="job-eyebrow"><b>02</b> Vehicle on arrival</div>
             <Label>Vehicle</Label>
-            {vehicles === null ? (
+            {vehiclesError ? (
+              <div role="alert" data-testid="job-intake-vehicles-error" className="flex items-center justify-between gap-3 rounded-control border border-status-critical bg-[var(--status-critical-soft)] px-3 py-2 font-sans text-[12.5px] text-status-critical">
+                <span>Could not load vehicles: {vehiclesError}</span>
+                <Button type="button" variant="outline" size="sm" onClick={() => loadVehicles(selectedCustomer.id)}>
+                  Try again
+                </Button>
+              </div>
+            ) : vehicles === null ? (
               <div className="flex items-center gap-2 text-text-muted-2">
                 <Spinner /> <span className="font-sans text-[12.5px]">Loading vehicles…</span>
               </div>
@@ -273,6 +401,36 @@ export function JobIntakePage() {
               />
             </div>
           </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            <div>
+              <Label htmlFor={primaryMechanicFieldId}>Primary technician</Label>
+              <TechnicianSelect
+                id={primaryMechanicFieldId}
+                value={primaryMechanicId}
+                mechanics={mechanics}
+                disabled={isSubmitting}
+                onChange={setPrimaryMechanicId}
+                data-testid="job-intake-primary-mechanic-select"
+              />
+            </div>
+            <div>
+              <Label htmlFor={secondaryMechanicFieldId}>Secondary technician</Label>
+              <TechnicianSelect
+                id={secondaryMechanicFieldId}
+                value={secondaryMechanicId}
+                mechanics={mechanics}
+                disabled={isSubmitting}
+                onChange={setSecondaryMechanicId}
+                data-testid="job-intake-secondary-mechanic-select"
+              />
+            </div>
+          </div>
+          {mechanicsError ? (
+            <p className="mt-1.5 font-sans text-[11.5px] text-status-warning" data-testid="job-intake-mechanics-error">
+              Technicians could not be loaded. You can still create the job and assign one later from its intake details.
+            </p>
+          ) : null}
 
           <div className="mt-3">
             <Label htmlFor={complaintId}>Customer complaint</Label>
@@ -343,6 +501,7 @@ export function JobIntakePage() {
         <dl>
           <div><dt>Customer</dt><dd>{selectedCustomer ? `${selectedCustomer.firstName} ${selectedCustomer.lastName ?? ''}` : 'Select a customer'}{selectedCustomer ? <div className="text-[11.5px] text-text-muted-2">{selectedCustomer.phone}</div> : null}</dd></div>
           <div><dt>Vehicle</dt><dd>{(() => { const vehicle = vehicles?.find((item) => item.id === selectedVehicleId); return vehicle ? `${vehicle.make} ${vehicle.model} · ${vehicle.plateNumber}` : 'Select a vehicle'; })()}</dd></div>
+          <div><dt>Technician</dt><dd data-testid="job-intake-summary-technician">{[primaryMechanicId, secondaryMechanicId].filter(Boolean).map((mechanicId) => mechanics?.find((m) => m.id === mechanicId)?.name ?? 'Technician').join(' + ') || 'Unassigned'}</dd></div>
           <div><dt>Promised by</dt><dd>{values.promisedAt ? new Date(values.promisedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Not set'}</dd></div>
           <div><dt>Visit</dt><dd>{[values.customerWaiting ? 'Customer waiting' : 'Drop-off', values.overnight ? 'Overnight' : null, values.isWarrantyReturn ? 'Warranty return' : null].filter(Boolean).join(' · ')}</dd></div>
         </dl>
@@ -364,7 +523,11 @@ export function JobIntakePage() {
             vehicleCount: 0,
             createdAt: customer.createdAt,
           });
+          selectionSeq.current += 1;
           setVehicles([]);
+          setVehiclesError(null);
+          setSelectedVehicleId('');
+          setPrefillError(null);
         }}
       />
       {selectedCustomer ? (

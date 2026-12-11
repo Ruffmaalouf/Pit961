@@ -98,7 +98,8 @@
 .job-estimate-empty p { font-size:12px; color:#7c858c; max-width:300px; line-height:1.6; }
 .job-empty-line-icon { display:flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:9px; color:#c98a2f; border:1px dashed #c98a2f55; font-size:24px; margin-bottom:3px; }
 .job-items-editor { display:flex; flex-direction:column; gap:8px; }
-.job-item-editor-row,.job-item-editor-labels { display:grid; grid-template-columns:minmax(100px,1fr) 54px 68px 68px 30px; gap:6px; align-items:center; }
+.job-item-editor-row,.job-item-editor-labels { display:grid; grid-template-columns:78px minmax(100px,1fr) 54px 68px 68px 30px; gap:6px; align-items:center; }
+.job-item-extra { grid-column:1 / -1; }
 .job-item-editor-labels { font-family:'IBM Plex Mono',monospace; text-transform:uppercase; color:#6f7a80; font-size:8px; letter-spacing:.06em; }
 .job-intake-page { max-width:1100px; }
 .job-intake-title { display:flex; justify-content:space-between; align-items:center; padding-bottom:16px; border-bottom:1px solid #242b2f; }
@@ -117,4 +118,95 @@
 .job-intake-summary-footer { border-top:1px solid #242b2f; margin-top:18px; padding-top:13px; font-size:11.5px; line-height:1.6; color:#7c858c; }
 @media(max-width:1350px) { .job-cockpit { grid-template-columns:195px minmax(0,1fr) 250px; gap:12px; } .job-line-prices > span { display:none; } .job-line-status { display:none; } .job-identity-title h1 { font-size:20px; } }
 @media(max-width:1100px) { .job-cockpit { grid-template-columns:180px minmax(0,1fr); } .job-right-column { grid-column:2; position:static; display:grid; grid-template-columns:1fr 1fr; } .job-right-column > section:last-child { grid-column:1 / -1; } .job-intake-layout { grid-template-columns:minmax(0,1fr) 230px; } }
-@media(max-width:760px) { .job-cockpit { display:flex; flex-direction:column; } .job-cockpit > * { width:100%; } .job-workflow { position:static; } .job-workflow-steps { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px 6px; } .job-workflow-step { min-height:45px; gap:7px; } .job-workflow-track::after { display:none; } .job-step-label { font-size:10px; } .job-step-time { font-size:8px; } .job-transition-primary { width:auto; flex:2; } .job-back-link { display:none; } .job-notes-grid { grid-template-columns:1fr; } .job-promise { text-align:left; } .job-right-column { display:flex; } .job-line-kind { min-width:34px; font-size:7px; } .job-estimate-line { gap:8px; } .job-line-description { font-size:12px; } .job-item-editor-row,.job-item-editor-labels { grid-template-columns:minmax(80px,1fr) 42px 52px 52px 26px; gap:4px; } .job-item-editor-row input { padding-left:5px; padding-right:5px; font-size:11px; } .job-intake-layout { grid-template-columns:1fr; } .job-intake-summary { position:static; } }
+@media(max-width:760px) { .job-cockpit { display:flex; flex-direction:column; } .job-cockpit > * { width:100%; } .job-workflow { position:static; } .job-workflow-steps { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px 6px; } .job-workflow-step { min-height:45px; gap:7px; } .job-workflow-track::after { display:none; } .job-step-label { font-size:10px; } .job-step-time { font-size:8px; } .job-transition-primary { width:auto; flex:2; } .job-back-link { display:none; } .job-notes-grid { grid-template-columns:1fr; } .job-promise { text-align:left; } .job-right-column { display:flex; } .job-line-kind { min-width:34px; font-size:7px; } .job-estimate-line { gap:8px; } .job-line-description { font-size:12px; } .job-item-editor-row,.job-item-editor-labels { grid-template-columns:64px minmax(80px,1fr) 42px 52px 52px 26px; gap:4px; } .job-item-editor-row input { padding-left:5px; padding-right:5px; font-size:11px; } .job-intake-layout { grid-template-columns:1fr; } .job-intake-summary { position:static; } }
+/* P2-WP5 — repair tasks & parts: same row idiom as the estimate's "Work & parts" lines,
+   the prototype's dashed "+ Part" affordance, and its vertical "Part in transit" stepper laid flat. */
+.job-work-section { overflow:hidden; scroll-margin-top:80px; padding:0 18px; }
+.job-work-add { padding:6px 12px; border:1px dashed #2a3135; border-radius:8px; font-size:12.5px; color:#8b959b; background:transparent; transition:border-color .15s,color .15s; }
+.job-work-add:hover,.job-work-add:focus-visible { border-color:#61696e; color:#d9e0e4; outline:none; }
+.job-work-banner { margin-top:12px; border-radius:8px; padding:9px 12px; font-size:12px; font-weight:500; border:1px solid; }
+.job-work-banner.is-warning { color:var(--status-warning); border-color:var(--status-warning); background:var(--status-warning-soft); }
+.job-work-banner.is-critical { color:var(--status-critical); border-color:var(--status-critical); background:var(--status-critical-soft); }
+.job-work-locked { margin:14px 0; display:flex; gap:11px; align-items:flex-start; padding:12px 13px; border:1px dashed #2a3135; border-radius:9px; background:#0d1112; }
+.job-work-locked strong { display:block; font-size:12.5px; font-weight:600; color:#c8d0d4; }
+.job-work-locked p { margin-top:3px; font-size:11.5px; line-height:1.5; color:#7c858c; }
+.job-work-lock-icon { width:24px; height:24px; flex:none; border-radius:7px; border:1px solid #c98a2f55; color:#c98a2f; display:flex; align-items:center; justify-content:center; font-size:13px; }
+.job-work-state { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:10px; padding:20px 4px; font-size:12.5px; color:#7c858c; }
+.job-work-list { list-style:none; margin:0 -18px; padding:0; }
+.job-work-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px 13px; padding:13px 18px; border-bottom:1px solid #1c2124; }
+.job-work-row:last-child { border-bottom:0; }
+.job-work-main { flex:1 1 200px; min-width:0; }
+.job-work-name { font-size:13.5px; font-weight:500; overflow-wrap:anywhere; }
+.job-work-meta { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:3px; font-family:'IBM Plex Mono',monospace; font-size:9.5px; color:#7c858c; text-transform:uppercase; letter-spacing:.03em; }
+.job-work-meta .is-muted { color:#5f696e; }
+.job-work-note { margin-top:6px; font-size:12px; line-height:1.45; color:#aeb8bd; overflow-wrap:anywhere; }
+.job-work-note.is-critical { color:var(--status-critical); }
+.job-work-note.is-warning { color:var(--status-warning); }
+.job-work-prices { display:flex; gap:12px; font-family:'IBM Plex Mono',monospace; font-size:11.5px; }
+.job-work-prices > span { color:#7c858c; }
+.job-work-prices > strong { font-weight:600; }
+.job-work-actions { display:flex; flex-wrap:wrap; gap:6px; margin-left:auto; }
+.job-work-danger { color:var(--status-critical); }
+.job-work-danger:hover { color:var(--status-critical); text-decoration:underline; }
+.job-part-lifecycle { flex:1 1 100%; min-width:0; }
+.job-part-steps { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); }
+.job-part-step { position:relative; display:flex; flex-direction:column; gap:3px; padding-top:13px; min-width:0; }
+.job-part-step::before { content:''; position:absolute; top:4px; left:0; right:0; height:1px; background:#1e2427; }
+.job-part-step:first-child::before { left:4px; }
+.job-part-step:last-child::before { right:calc(100% - 5px); }
+.job-part-step.is-reached::before,.job-part-step.is-current::before { background:#5c421f; }
+.job-part-dot { position:absolute; top:0; left:0; width:9px; height:9px; border-radius:50%; background:#181d1f; border:1.5px solid #2a3135; }
+.job-part-step.is-reached .job-part-dot { background:#59a97a; border-color:#59a97a; }
+.job-part-step.is-current .job-part-dot { background:#e2892f; border-color:#e2892f; box-shadow:0 0 0 3px #e2892f22; }
+.job-part-step-label { font-size:11px; color:#5f696e; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:4px; }
+.job-part-step.is-reached .job-part-step-label { color:#aeb8bd; }
+.job-part-step.is-current .job-part-step-label { color:#e8edef; font-weight:600; }
+.job-part-step time { font-family:'IBM Plex Mono',monospace; font-size:9px; color:#5f696e; }
+.job-part-branch { margin-top:8px; font-family:'IBM Plex Mono',monospace; font-size:10px; color:var(--status-critical); text-transform:uppercase; letter-spacing:.04em; }
+.job-part-actions { flex:1 1 100%; justify-content:flex-end; }
+.job-technicians { display:inline-flex; align-items:center; gap:6px; }
+.job-intake-edit { padding:4px 10px; border:1px solid #262c30; border-radius:7px; font-family:'IBM Plex Sans',sans-serif; font-size:11px; color:#c8d0d4; text-transform:none; }
+.job-intake-edit:hover,.job-intake-edit:focus-visible { border-color:#61696e; color:#fff; outline:none; }
+.garage-shell .job-work-locked,.garage-shell .job-work-add { border-color:#37284d; }
+.garage-shell .job-work-locked { background:#0b0918; }
+.garage-shell .job-part-step.is-current .job-part-dot { background:#a486ff; border-color:#a486ff; box-shadow:0 0 0 3px #a486ff22; }
+.garage-shell .job-part-step.is-reached::before,.garage-shell .job-part-step.is-current::before { background:#574573; }
+.garage-shell :is(.job-work-meta,.job-work-locked p,.job-work-prices > span,.job-part-step time) { color:#9aafbf; }
+@media(max-width:760px) { .job-work-row { gap:8px 10px; } .job-work-name { font-size:12.5px; } .job-work-actions { margin-left:0; width:100%; } .job-part-step-label { font-size:9.5px; } .job-part-step time { display:none; } .job-intake-strip { flex-wrap:wrap; } }
+/* P2-WP6 — job Invoices panel: the prototype job-view Money card (Collected / Balance / green
+   "Take payment · $X due") over a compact list of the job's invoices, voided ones struck. */
+.job-invoices-state { margin-top:12px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; color:#7c858c; }
+.job-invoice-paid { color:#69cfa3; }
+.job-invoice-due { color:#e2a14f; }
+.job-invoice-pay { margin-top:13px; min-height:38px; border-radius:9px; display:flex; align-items:center; justify-content:center; background:#59a97a; border:1px solid #6fc293; color:#08160e; font-size:13px; font-weight:600; text-align:center; padding:6px 10px; }
+.job-invoice-pay:hover { filter:brightness(1.1); }
+.job-invoice-settled { margin-top:13px; min-height:38px; border-radius:9px; display:flex; align-items:center; justify-content:center; background:#181d1f; color:#9aafbf; font-size:13px; font-weight:600; }
+.job-invoice-list { list-style:none; margin:14px 0 0; padding:0; border-top:1px solid #1c2124; }
+.job-invoice-list li { padding:11px 0; border-bottom:1px solid #1c2124; }
+.job-invoice-list li:last-child { border-bottom:0; padding-bottom:0; }
+.job-invoice-head { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.job-invoice-number { font:500 11.5px 'IBM Plex Mono',monospace; color:#c9a5ff; overflow-wrap:anywhere; }
+.job-invoice-number:hover { text-decoration:underline; }
+.job-invoice-list li.is-voided .job-invoice-number,.job-invoice-list li.is-voided .job-invoice-figures dd { text-decoration:line-through; opacity:.7; }
+.job-invoice-figures { margin-top:7px; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+.job-invoice-figures dt { font:8.5px 'IBM Plex Mono',monospace; text-transform:uppercase; letter-spacing:.08em; color:#9aafbf; }
+.job-invoice-figures dd { margin-top:2px; font:600 11.5px 'IBM Plex Mono',monospace; }
+
+/* Fix round: roles that cannot see cost get an editor without the cost column. */
+.job-items-editor.is-cost-hidden .job-item-editor-row,.job-items-editor.is-cost-hidden .job-item-editor-labels { grid-template-columns:78px minmax(100px,1fr) 54px 68px 30px; }
+@media(max-width:760px) { .job-items-editor.is-cost-hidden .job-item-editor-row,.job-items-editor.is-cost-hidden .job-item-editor-labels { grid-template-columns:64px minmax(80px,1fr) 42px 52px 26px; } }
+
+/* Per-line customer approval: declined lines are muted and struck through. */
+.job-line-status.is-declined { color:#b46a63; border-color:#b46a6330; background:#b46a6310; }
+.job-estimate-line.is-declined .job-line-description > div,.job-estimate-line.is-declined .job-line-prices { text-decoration:line-through; color:#68747a; }
+.job-estimate-line.is-declined .job-line-kind { opacity:.55; }
+.job-partial-lines { margin-top:10px; border:1px solid #242b2f; border-radius:8px; padding:8px 12px; }
+.job-partial-lines legend { padding:0 4px; font-family:'IBM Plex Mono',monospace; font-size:9.5px; letter-spacing:.05em; color:#6f7a80; text-transform:uppercase; }
+.job-partial-line { display:flex; align-items:center; gap:9px; padding:5px 0; font-size:12.5px; cursor:pointer; }
+.job-partial-line input { accent-color:#59a97a; }
+.job-partial-line > span:last-child { margin-left:auto; font-family:'IBM Plex Mono',monospace; font-size:11px; color:#6c757a; }
+.job-approved-total { display:flex; justify-content:space-between; font-size:12.5px; color:#59a97a; }
+.job-money-note { margin-top:8px; font-size:11.5px; color:#b8a76c; }
+.job-locked-note { margin-top:8px; font-size:11.5px; color:#7c858c; }
+/* D5: shown to roles that can see cost when a saved part / estimate line has cost 0 (never entered). */
+.job-cost-not-set,.job-line-prices > span.job-cost-not-set { display:inline-block; border:1px solid #c98a2f40; color:#c98a2f; background:#c98a2f10; padding:2px 6px; border-radius:5px; font-family:'IBM Plex Mono',monospace; font-size:8px; letter-spacing:.04em; text-transform:uppercase; white-space:nowrap; }

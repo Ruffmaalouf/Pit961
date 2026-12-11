@@ -78,7 +78,7 @@ export function VehicleFormModal({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSubmitting) return;
+    if (isSubmitting || isLocked) return;
 
     setFormError(null);
     setDuplicateMatches(null);
@@ -94,11 +94,13 @@ export function VehicleFormModal({
       year: values.year.trim() ? Number(values.year) : null,
       color: values.color.trim() || null,
       vin: values.vin.trim() || null,
-      engine: null,
-      engineCode: null,
-      transmission: null,
-      drivetrain: null,
-      fuelType: null,
+      // The form has no inputs for these, and the server's PUT replaces every
+      // field — so an edit must send the stored values back or it erases them.
+      engine: vehicle?.engine ?? null,
+      engineCode: vehicle?.engineCode ?? null,
+      transmission: vehicle?.transmission ?? null,
+      drivetrain: vehicle?.drivetrain ?? null,
+      fuelType: vehicle?.fuelType ?? null,
       currentMileage: values.currentMileage.trim() ? Number(values.currentMileage) : null,
     };
 
@@ -124,7 +126,11 @@ export function VehicleFormModal({
     }
   }
 
-  const disabledClass = isSubmitting ? 'pointer-events-none opacity-60' : '';
+  // After a save that returned a duplicate warning the vehicle already exists:
+  // lock the form so "Add vehicle" cannot be pressed a second time.
+  const isLocked = duplicateMatches !== null && duplicateMatches.length > 0;
+  const inputsDisabled = isSubmitting || isLocked;
+  const disabledClass = inputsDisabled ? 'pointer-events-none opacity-60' : '';
 
   return (
     <Modal open={open} onOpenChange={(next) => !isSubmitting && onOpenChange(next)}>
@@ -141,11 +147,6 @@ export function VehicleFormModal({
               This plate is already on file for {duplicateMatches[0].customerName}
               {duplicateMatches.length > 1 ? ` and ${duplicateMatches.length - 1} other vehicle(s)` : ''}.
               The vehicle was saved anyway — please confirm this isn't a duplicate entry.
-              <div className="mt-3">
-                <Button type="button" size="sm" variant="outline" onClick={() => onOpenChange(false)}>
-                  Done
-                </Button>
-              </div>
             </div>
           ) : null}
 
@@ -156,7 +157,7 @@ export function VehicleFormModal({
                 id={plateId}
                 value={values.plateNumber}
                 invalid={Boolean(fieldErrors.plateNumber)}
-                disabled={isSubmitting}
+                disabled={inputsDisabled}
                 onChange={(e) => setValues((v) => ({ ...v, plateNumber: e.target.value }))}
               />
               {fieldErrors.plateNumber ? <FieldError message={fieldErrors.plateNumber} /> : null}
@@ -167,7 +168,7 @@ export function VehicleFormModal({
                 id={countryId}
                 value={values.plateCountry}
                 invalid={Boolean(fieldErrors.plateCountry)}
-                disabled={isSubmitting}
+                disabled={inputsDisabled}
                 onChange={(e) => setValues((v) => ({ ...v, plateCountry: e.target.value }))}
               />
               {fieldErrors.plateCountry ? <FieldError message={fieldErrors.plateCountry} /> : null}
@@ -181,7 +182,7 @@ export function VehicleFormModal({
                 id={makeId}
                 value={values.make}
                 invalid={Boolean(fieldErrors.make)}
-                disabled={isSubmitting}
+                disabled={inputsDisabled}
                 onChange={(e) => setValues((v) => ({ ...v, make: e.target.value }))}
               />
               {fieldErrors.make ? <FieldError message={fieldErrors.make} /> : null}
@@ -192,7 +193,7 @@ export function VehicleFormModal({
                 id={modelId}
                 value={values.model}
                 invalid={Boolean(fieldErrors.model)}
-                disabled={isSubmitting}
+                disabled={inputsDisabled}
                 onChange={(e) => setValues((v) => ({ ...v, model: e.target.value }))}
               />
               {fieldErrors.model ? <FieldError message={fieldErrors.model} /> : null}
@@ -207,7 +208,7 @@ export function VehicleFormModal({
                 inputMode="numeric"
                 value={values.year}
                 invalid={Boolean(fieldErrors.year)}
-                disabled={isSubmitting}
+                disabled={inputsDisabled}
                 onChange={(e) => setValues((v) => ({ ...v, year: e.target.value }))}
               />
               {fieldErrors.year ? <FieldError message={fieldErrors.year} /> : null}
@@ -217,7 +218,7 @@ export function VehicleFormModal({
               <Input
                 id={colorId}
                 value={values.color}
-                disabled={isSubmitting}
+                disabled={inputsDisabled}
                 onChange={(e) => setValues((v) => ({ ...v, color: e.target.value }))}
               />
             </div>
@@ -228,7 +229,7 @@ export function VehicleFormModal({
                 inputMode="numeric"
                 value={values.currentMileage}
                 invalid={Boolean(fieldErrors.currentMileage)}
-                disabled={isSubmitting}
+                disabled={inputsDisabled}
                 onChange={(e) => setValues((v) => ({ ...v, currentMileage: e.target.value }))}
               />
               {fieldErrors.currentMileage ? <FieldError message={fieldErrors.currentMileage} /> : null}
@@ -240,7 +241,7 @@ export function VehicleFormModal({
             <Input
               id={vinId}
               value={values.vin}
-              disabled={isSubmitting}
+              disabled={inputsDisabled}
               onChange={(e) => setValues((v) => ({ ...v, vin: e.target.value }))}
             />
           </div>
@@ -248,12 +249,20 @@ export function VehicleFormModal({
           <div className="mt-6 flex items-center justify-between gap-2">
             <Badge tone="neutral">Duplicate plates warn, never block</Badge>
             <div className="flex gap-2">
-              <Button type="button" variant="outline" disabled={isSubmitting} onClick={() => onOpenChange(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={isSubmitting}>
-                {isSubmitting ? <Spinner /> : isEdit ? 'Save changes' : 'Add vehicle'}
-              </Button>
+              {isLocked ? (
+                <Button type="button" onClick={() => onOpenChange(false)}>
+                  Done
+                </Button>
+              ) : (
+                <>
+                  <Button type="button" variant="outline" disabled={isSubmitting} onClick={() => onOpenChange(false)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={isSubmitting}>
+                    {isSubmitting ? <Spinner /> : isEdit ? 'Save changes' : 'Add vehicle'}
+                  </Button>
+                </>
+              )}
             </div>
           </div>
         </form>

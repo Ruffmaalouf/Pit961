@@ -19,6 +19,16 @@ export const SEEDED_DEV_MANAGER = {
   password: 'DevSeed-Pass1!',
 } as const;
 
+/** Same seeded dev database, a mechanic-role account (DevelopmentSeeder's
+ * "Ahmed Hassan"). All seeded users share the one dev password, so it is
+ * referenced from SEEDED_DEV_USER rather than written out again — used only
+ * to prove the own-task-only Mechanic flow through a real browser login. */
+export const SEEDED_DEV_MECHANIC = {
+  email: 'ahmed.hassan@performanceautogarage.example',
+  name: 'Ahmed Hassan',
+  password: SEEDED_DEV_USER.password,
+} as const;
+
 /**
  * Base URL of the backend the app under test is talking to. Used only to read
  * the branding config directly so the e2e assertions compare the UI against

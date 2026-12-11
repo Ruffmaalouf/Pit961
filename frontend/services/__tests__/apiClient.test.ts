@@ -14,6 +14,14 @@ afterEach(() => {
   resetAuthStore('unauthenticated');
 });
 
+describe('apiClient — payment intent status codes', () => {
+  it.each([200, 201])('resolves the same intent body for a %s response', async (status) => {
+    const intent = { idempotencyKey: 'k-1', invoiceId: 'inv-1', createdAt: '2026-12-11T10:00:00.000Z' };
+    vi.stubGlobal('fetch', vi.fn(async () => mockJsonResponse(status, intent)));
+    await expect(apiClient.post('/api/v1/invoices/inv-1/payment-intents', undefined, { auth: true })).resolves.toEqual(intent);
+  });
+});
+
 describe('apiClient', () => {
   it('injects the in-memory bearer token on authenticated calls', async () => {
     const fetchMock = vi.fn(async (_input: unknown, _init?: RequestInit) =>

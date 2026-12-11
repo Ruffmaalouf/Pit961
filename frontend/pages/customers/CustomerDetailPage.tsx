@@ -2,19 +2,19 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Modal, ModalContent } from '@/components/ui/modal';
 import { Spinner } from '@/components/ui/spinner';
 import { CustomerFormModal } from '@/features/customers/CustomerFormModal';
 import * as customersApi from '@/features/customers/api';
 import { VehicleFormModal } from '@/features/vehicles/VehicleFormModal';
 import * as vehiclesApi from '@/features/vehicles/api';
 import { useCrumb } from '@/hooks/useCrumb';
+import { CustomersNoAccess } from '@/features/customers/CustomersNoAccess';
+import { canDeleteCustomer, canManageCustomers, canManageJobs, canViewCustomers } from '@/lib/permissions';
 import { ApiError } from '@/services/apiClient';
 import { useAuthStore } from '@/stores/authStore';
 import { JOB_STATUS_LABELS, type CustomerDetailResponse, type VehicleDto } from '@/types/api';
 import './customers.css';
-
-/** Owner/manager only — mirrors CustomerManagementService.SoftDeleteAllowedRoles server-side. */
-const SOFT_DELETE_ROLES = new Set(['owner', 'manager']);
 
 export function CustomerDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -28,12 +28,16 @@ export function CustomerDetailPage() {
   const [isAddVehicleOpen, setIsAddVehicleOpen] = useState(false);
   const [editingVehicle, setEditingVehicle] = useState<VehicleDto | undefined>(undefined);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [loadingVehicleId, setLoadingVehicleId] = useState<string | null>(null);
 
   useCrumb(detail ? `${detail.customer.firstName} ${detail.customer.lastName ?? ''}`.trim().toUpperCase() : 'CUSTOMER');
 
+  const allowed = canViewCustomers(role);
+
   const load = useCallback(() => {
-    if (!id) return;
+    if (!id || !allowed) return;
     setError(null);
     setNotFound(false);
     customersApi
@@ -46,7 +50,7 @@ export function CustomerDetailPage() {
         }
         setError(err instanceof ApiError ? err.title : 'Something went wrong. Please try again.');
       });
-  }, [id]);
+  }, [id, allowed]);
 
   useEffect(() => {
     setDetail(null);
@@ -55,12 +59,14 @@ export function CustomerDetailPage() {
 
   async function handleSoftDelete() {
     if (!id) return;
+    setDeleteError(null);
     setIsDeleting(true);
     try {
       await customersApi.softDeleteCustomer(id);
       navigate('/customers');
     } catch (err) {
-      setError(err instanceof ApiError ? err.title : 'Something went wrong. Please try again.');
+      // Keep the dialog open and report the refusal inside it.
+      setDeleteError(err instanceof ApiError ? err.title : 'Something went wrong. Please try again.');
       setIsDeleting(false);
     }
   }
@@ -76,6 +82,8 @@ export function CustomerDetailPage() {
       setLoadingVehicleId(null);
     }
   }
+
+  if (!allowed) return <CustomersNoAccess testId="customer-no-access" />;
 
   if (notFound) {
     return (
@@ -109,7 +117,10 @@ export function CustomerDetailPage() {
   }
 
   const { customer, vehicles, jobsHistory, balanceSummary } = detail;
-  const canDelete = role ? SOFT_DELETE_ROLES.has(role) : false;
+  const canDelete = canDeleteCustomer(role);
+  const canEdit = canManageCustomers(role);
+  const canCreateJob = canManageJobs(role);
+  const customerName = `${customer.firstName} ${customer.lastName ?? ''}`.trim();
 
   return (
     <div className="customer-page customer-detail-page">
@@ -140,15 +151,20 @@ export function CustomerDetailPage() {
             </div>
           </div>
           <div className="customer-detail-actions">
-            <Button variant="outline" size="sm" onClick={() => setIsEditOpen(true)} data-testid="edit-customer-button">
-              Edit
-            </Button>
+            {canEdit ? (
+              <Button variant="outline" size="sm" onClick={() => setIsEditOpen(true)} data-testid="edit-customer-button">
+                Edit
+              </Button>
+            ) : null}
             {canDelete ? (
               <Button
                 variant="outline"
                 size="sm"
                 disabled={isDeleting}
-                onClick={handleSoftDelete}
+                onClick={() => {
+                  setDeleteError(null);
+                  setIsDeleteOpen(true);
+                }}
                 data-testid="delete-customer-button"
               >
                 {isDeleting ? <Spinner /> : 'Delete'}
@@ -161,41 +177,47 @@ export function CustomerDetailPage() {
         <div className="customer-kpi">
           <span>VEHICLES</span><strong>{vehicles.length}</strong><small>{jobsHistory.totalJobCount} jobs on file</small>
         </div>
-        <div className="customer-kpi">
-          <span>TOTAL INVOICED</span>
-          <strong>
-            {balanceSummary.currency} {balanceSummary.totalInvoiced.toFixed(2)}
-          </strong><small>recorded invoices</small>
-        </div>
-        <div className="customer-kpi customer-kpi-green">
-          <span>TOTAL PAID</span>
-          <strong>
-            {balanceSummary.currency} {balanceSummary.totalPaid.toFixed(2)}
-          </strong><small>recorded payments</small>
-        </div>
-        <div className="customer-kpi customer-kpi-amber">
-          <span>OUTSTANDING</span>
-          <strong>
-            {balanceSummary.currency} {balanceSummary.outstandingBalance.toFixed(2)}
-          </strong><small>recorded balance due</small>
-        </div>
+        {balanceSummary ? (
+          <>
+            <div className="customer-kpi">
+              <span>TOTAL INVOICED</span>
+              <strong>
+                {balanceSummary.currency} {balanceSummary.totalInvoiced.toFixed(2)}
+              </strong><small>recorded invoices</small>
+            </div>
+            <div className="customer-kpi customer-kpi-green">
+              <span>TOTAL PAID</span>
+              <strong>
+                {balanceSummary.currency} {balanceSummary.totalPaid.toFixed(2)}
+              </strong><small>recorded payments</small>
+            </div>
+            <div className="customer-kpi customer-kpi-amber">
+              <span>OUTSTANDING</span>
+              <strong>
+                {balanceSummary.currency} {balanceSummary.outstandingBalance.toFixed(2)}
+              </strong><small>recorded balance due</small>
+            </div>
+          </>
+        ) : null}
       </div>
 
       <div className="customer-detail-body">
       <div className="customer-panel">
         <div className="customer-panel-heading">
           <h2>Vehicles <small> / {vehicles.length} registered</small></h2>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setEditingVehicle(undefined);
-              setIsAddVehicleOpen(true);
-            }}
-            data-testid="add-vehicle-button"
-          >
-            Add vehicle
-          </Button>
+          {canEdit ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setEditingVehicle(undefined);
+                setIsAddVehicleOpen(true);
+              }}
+              data-testid="add-vehicle-button"
+            >
+              Add vehicle
+            </Button>
+          ) : null}
         </div>
         {vehicles.length === 0 ? (
           <div className="p-8 text-center font-sans text-[13px] text-text-muted-1" data-testid="vehicles-empty">
@@ -219,17 +241,21 @@ export function CustomerDetailPage() {
                   </div>
                 </div>
                 <div className="customer-vehicle-actions">
-                  <Button size="sm" variant="ghost" disabled={loadingVehicleId !== null}
-                    onClick={() => void handleEditVehicle(vehicle.id)} data-testid={`edit-vehicle-${vehicle.id}`}>
-                    {loadingVehicleId === vehicle.id ? <Spinner /> : 'Edit'}
-                  </Button>
-                  <Link
-                    to={`/jobs/new?customerId=${customer.id}&vehicleId=${vehicle.id}`}
-                    className="font-sans text-[12px] font-semibold text-accent-primary"
-                    data-testid={`new-job-for-vehicle-${vehicle.id}`}
-                  >
-                    New job
-                  </Link>
+                  {canEdit ? (
+                    <Button size="sm" variant="ghost" disabled={loadingVehicleId !== null}
+                      onClick={() => void handleEditVehicle(vehicle.id)} data-testid={`edit-vehicle-${vehicle.id}`}>
+                      {loadingVehicleId === vehicle.id ? <Spinner /> : 'Edit'}
+                    </Button>
+                  ) : null}
+                  {canCreateJob ? (
+                    <Link
+                      to={`/jobs/new?customerId=${customer.id}&vehicleId=${vehicle.id}`}
+                      className="font-sans text-[12px] font-semibold text-accent-primary"
+                      data-testid={`new-job-for-vehicle-${vehicle.id}`}
+                    >
+                      New job
+                    </Link>
+                  ) : null}
                 </div>
               </div>
             ))}
@@ -271,6 +297,35 @@ export function CustomerDetailPage() {
         customer={customer}
         onSaved={() => load()}
       />
+      <Modal open={isDeleteOpen} onOpenChange={(next) => !isDeleting && setIsDeleteOpen(next)}>
+        <ModalContent
+          title={`Delete ${customerName}?`}
+          description="The customer is removed from your customer list. Their vehicles, jobs and invoices are kept in your history."
+        >
+          {deleteError ? (
+            <div
+              role="alert"
+              data-testid="delete-customer-error"
+              className="mb-3 rounded-control border border-status-critical bg-[var(--status-critical-soft)] px-[12px] py-[8px] font-sans text-[12.5px] font-medium text-status-critical"
+            >
+              {deleteError}
+            </div>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" disabled={isDeleting} onClick={() => setIsDeleteOpen(false)}>
+              Keep customer
+            </Button>
+            <Button
+              className="bg-status-critical text-white hover:bg-status-critical"
+              disabled={isDeleting}
+              onClick={() => void handleSoftDelete()}
+              data-testid="confirm-delete-customer"
+            >
+              {isDeleting ? <Spinner /> : 'Delete customer'}
+            </Button>
+          </div>
+        </ModalContent>
+      </Modal>
       <VehicleFormModal
         open={isAddVehicleOpen}
         onOpenChange={setIsAddVehicleOpen}

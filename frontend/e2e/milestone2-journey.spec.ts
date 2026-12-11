@@ -21,6 +21,10 @@ import { SEEDED_DEV_MANAGER, SEEDED_DEV_USER } from './fixtures';
  *    submitting an above-threshold estimate lands on the same PENDING OWNER
  *    APPROVAL state, but the Clear action is not offered to a Manager.
  *
+ * D5 (cost visibility): the Manager is cost-blind on estimates like the Advisor,
+ * so the Manager journey never sees or fills a cost field. D6: the discount cap
+ * text and the approval threshold come from the garage profile, not literals.
+ *
  * The exact 15.00%/15.01% boundary and the Manager-gets-403-if-forced case
  * are proven once, precisely, at the HTTP layer by backend/GarageOS.Tests/
  * GarageOS.Tests.Integration/Estimates/EstimatesApiTests.cs and at the
@@ -30,15 +34,26 @@ import { SEEDED_DEV_MANAGER, SEEDED_DEV_USER } from './fixtures';
  * boundary itself.
  */
 
+interface GarageProfile {
+  currency: string;
+  discountLimitPercent: number;
+  estimateApprovalThreshold: number;
+}
+
+/** Logs in and returns the garage profile the app loaded (D6: cap and threshold come from it). */
 async function login(
   page: import('@playwright/test').Page,
   credentials: { email: string; password: string } = SEEDED_DEV_USER,
-) {
+): Promise<GarageProfile> {
   await page.goto('/login');
   await page.getByLabel('Email').fill(credentials.email);
   await page.getByLabel('Password').fill(credentials.password);
+  const profile = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/garage/profile') && r.request().method() === 'GET',
+  );
   await page.getByRole('button', { name: 'Log in' }).click();
   await expect(page).toHaveURL(/\/floor$/);
+  return (await (await profile).json()) as GarageProfile;
 }
 
 /** Creates a real Customer -> Vehicle -> Job and lands on the Job Detail
@@ -184,17 +199,19 @@ test.describe('Milestone 2 — real Estimate/Money workflow journey', () => {
     await expect(page.getByTestId(`superseded-revision-${createdEstimate.id}`)).toContainText('SUPERSEDED');
   });
 
-  test('Manager: the 15% discount cap and the Owner-only clear-approval gate are real in the browser, against the real backend', async ({
+  test('Manager: the garage discount cap and the Owner-only clear-approval gate are real in the browser, against the real backend', async ({
     page,
   }) => {
-    await login(page, SEEDED_DEV_MANAGER);
+    const profile = await login(page, SEEDED_DEV_MANAGER);
+    const cap = profile.discountLimitPercent;
     await createCustomerVehicleJob(page, 'MgrCap');
 
     await expect(page.getByTestId('estimate-empty-state')).toBeVisible();
     await page.getByTestId('start-create-estimate').click();
     await page.getByTestId('item-description-0').fill('Timing belt + water pump');
     await page.getByTestId('item-quantity-0').fill('1');
-    await page.getByTestId('item-unit-cost-0').fill('400');
+    // D5: no cost field for a Manager (owner and accountant only).
+    await expect(page.getByTestId('item-unit-cost-0')).toHaveCount(0);
     await page.getByTestId('item-unit-price-0').fill('600');
     const createEstimateResponse = page.waitForResponse(
       (r) => r.url().includes('/api/v1/estimates') && r.request().method() === 'POST' && r.status() === 201,
@@ -203,12 +220,14 @@ test.describe('Milestone 2 — real Estimate/Money workflow journey', () => {
     const createdEstimate = (await (await createEstimateResponse).json()) as { id: string };
 
     // --- Above the cap: the UI itself refuses to send the request --------
-    await page.getByTestId('discount-percent-input').fill('20');
+    await page.getByTestId('discount-percent-input').fill(String(cap + 5));
     await expect(page.getByTestId('manager-discount-cap-warning')).toBeVisible();
+    // D6: the copy names the garage's own cap.
+    await expect(page.getByTestId('manager-discount-cap-warning')).toContainText(`${cap}%`);
     await expect(page.getByTestId('apply-discount')).toBeDisabled();
 
     // --- At exactly the cap: a real 200 from the real backend ------------
-    await page.getByTestId('discount-percent-input').fill('15');
+    await page.getByTestId('discount-percent-input').fill(String(cap));
     await expect(page.getByTestId('apply-discount')).toBeEnabled();
     const discountResponse = page.waitForResponse(
       (r) => r.url().includes(`/api/v1/estimates/${createdEstimate.id}/discount`) && r.request().method() === 'POST',
@@ -216,7 +235,7 @@ test.describe('Milestone 2 — real Estimate/Money workflow journey', () => {
     await page.getByTestId('apply-discount').click();
     const discountResult = await discountResponse;
     expect(discountResult.status()).toBe(200);
-    await expect(page.getByTestId('estimate-discount')).toHaveText('-$90.00'); // 600 * 15%
+    await expect(page.getByTestId('estimate-discount')).toHaveText(`-${money((600 * cap) / 100, profile.currency)}`); // 600 * cap%
 
     // --- Submit lands on the same real pending-owner-approval state, but
     // the Manager is never offered the Clear action. ----------------------
@@ -226,7 +245,120 @@ test.describe('Milestone 2 — real Estimate/Money workflow journey', () => {
     await page.getByTestId('submit-for-approval').click();
     expect((await submitResponse).status()).toBe(200);
     await expect(page.getByTestId('pending-owner-approval-banner')).toContainText('PENDING OWNER APPROVAL');
+    await expect(page.getByTestId('pending-owner-approval-banner')).toContainText(
+      money(profile.estimateApprovalThreshold, profile.currency),
+    );
     await expect(page.getByTestId('owner-only-notice')).toBeVisible();
     await expect(page.getByTestId('clear-owner-approval')).toHaveCount(0);
+  });
+});
+/** Formats an amount exactly as the app does for a given ISO currency. */
+const money = (value: number, currency: string) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 2 }).format(value);
+
+test.describe('Milestone 2 — real per-line customer approval journey', () => {
+  test('Owner: a partial approval of one line shows per-line state, a reduced approved total, and bills only that line', async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    const profileResponse = page.waitForResponse(
+      (r) => r.url().endsWith('/api/v1/garage/profile') && r.request().method() === 'GET',
+    );
+    await login(page, SEEDED_DEV_USER);
+    const profile = (await (await profileResponse).json()) as { currency: string };
+    const job = await createCustomerVehicleJob(page, 'Partial');
+
+    const waitFor = (urlPart: string, method: string) =>
+      page.waitForResponse((r) => r.url().includes(urlPart) && r.request().method() === method);
+
+    // --- Estimate with two lines, total under the $500 owner-approval threshold ---
+    await expect(page.getByTestId('estimate-empty-state')).toBeVisible();
+    await page.getByTestId('start-create-estimate').click();
+    await page.getByTestId('item-description-0').fill('Front brake pads');
+    await page.getByTestId('item-quantity-0').fill('1');
+    await page.getByTestId('item-unit-cost-0').fill('80');
+    await page.getByTestId('item-unit-price-0').fill('150');
+    await page.getByTestId('add-item-row').click();
+    await page.getByTestId('item-description-1').fill('Wheel alignment');
+    await page.getByTestId('item-quantity-1').fill('1');
+    await page.getByTestId('item-unit-cost-1').fill('40');
+    await page.getByTestId('item-unit-price-1').fill('90');
+
+    const created = waitFor('/api/v1/estimates', 'POST');
+    await page.getByTestId('submit-create-estimate').click();
+    const createdResponse = await created;
+    expect(createdResponse.status()).toBe(201);
+    const estimate = (await createdResponse.json()) as {
+      id: string;
+      total: number;
+      items: { id: string; description: string; sortOrder: number }[];
+    };
+    expect(estimate.total).toBe(240);
+    const [firstLine, secondLine] = [...estimate.items].sort((a, b) => a.sortOrder - b.sortOrder);
+    expect(firstLine.description).toBe('Front brake pads');
+
+    const submitted = waitFor(`/api/v1/estimates/${estimate.id}/submit`, 'POST');
+    await page.getByTestId('submit-for-approval').click();
+    const submitResponse = await submitted;
+    expect(submitResponse.status()).toBe(200);
+    expect(((await submitResponse.json()) as { status: string }).status).toBe('sent');
+
+    // --- Partial approval: tick only the first line ---------------------------
+    await page.getByTestId('customer-decision-select').selectOption('partially_approved');
+    await expect(page.getByTestId('partial-approval-lines')).toBeVisible();
+    await page.getByTestId('customer-method-select').selectOption('in_person');
+    // Nothing ticked yet: the form refuses (inline error, no request).
+    await page.getByTestId('record-customer-approval').click();
+    await expect(page.getByTestId('partial-approval-error')).toContainText('Select the lines the customer approved.');
+    await page.getByTestId(`approve-line-${firstLine.id}`).check();
+
+    const approved = waitFor(`/api/v1/estimates/${estimate.id}/customer-approval`, 'POST');
+    await page.getByTestId('record-customer-approval').click();
+    const approvalResponse = await approved;
+    expect(approvalResponse.status()).toBe(200);
+    const decided = (await approvalResponse.json()) as { status: string; approvedTotal: number };
+    expect(decided.status).toBe('partially_approved');
+    expect(decided.approvedTotal).toBe(150);
+
+    await expect(page.getByTestId(`estimate-line-status-${firstLine.id}`)).toHaveText('approved');
+    await expect(page.getByTestId(`estimate-line-status-${secondLine.id}`)).toHaveText('declined');
+    await expect(page.getByTestId(`estimate-line-${secondLine.id}`)).toHaveClass(/is-declined/);
+    await expect(page.getByTestId('estimate-total')).toHaveText(money(240, profile.currency));
+    await expect(page.getByTestId('estimate-approved-total')).toHaveText(money(150, profile.currency));
+    await expect(page.getByTestId('job-money-approved')).toHaveText(money(150, profile.currency));
+
+    // --- Move the job to Completed and create the invoice --------------------
+    for (const [target, label] of [
+      ['estimate_pending', 'Estimate Pending'],
+      ['awaiting_approval', 'Awaiting Approval'],
+      ['approved', 'Approved'],
+      ['in_progress', 'In Progress'],
+      ['completed', 'Completed'],
+    ] as const) {
+      await expect(page.getByTestId(`transition-${target}`)).toBeEnabled();
+      const moved = waitFor(`/api/v1/jobs/${job.id}/status-transitions`, 'POST');
+      await page.getByTestId(`transition-${target}`).click();
+      expect((await moved).status()).toBe(200);
+      await expect(page.getByTestId('job-current-status')).toHaveText(label);
+    }
+
+    await expect(page.getByTestId('create-invoice-button')).toBeEnabled();
+    const invoiced = waitFor(`/api/v1/jobs/${job.id}/invoices`, 'POST');
+    await page.getByTestId('create-invoice-button').click();
+    const invoiceResponse = await invoiced;
+    expect(invoiceResponse.status()).toBe(201);
+    const invoice = (await invoiceResponse.json()) as {
+      total: number;
+      currency: string;
+      lineItems: { description: string }[];
+    };
+    // Only the approved line is billed.
+    expect(invoice.total).toBe(150);
+    expect(invoice.lineItems.map((line) => line.description)).toEqual(['Front brake pads']);
+
+    await expect(page.getByTestId('invoice-total')).toHaveText(money(150, invoice.currency));
+    const lines = page.getByTestId('invoice-line-items');
+    await expect(lines).toContainText('Front brake pads');
+    await expect(lines).not.toContainText('Wheel alignment');
   });
 });

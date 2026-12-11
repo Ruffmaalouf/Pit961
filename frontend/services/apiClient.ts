@@ -74,6 +74,45 @@ export const ESTIMATE_ENDPOINTS = {
   createRevision: (id: string) => `/api/v1/estimates/${id}/revisions`,
 } as const;
 
+/** P2-WP5. All require the "GarageTenant" policy — always call with `auth: true`. */
+export const REPAIR_TASK_ENDPOINTS = {
+  create: '/api/v1/repair-tasks',
+  byId: (id: string) => `/api/v1/repair-tasks/${id}`,
+  update: (id: string) => `/api/v1/repair-tasks/${id}`,
+  byJob: (jobId: string) => `/api/v1/jobs/${jobId}/repair-tasks`,
+  transitionStatus: (id: string) => `/api/v1/repair-tasks/${id}/status-transitions`,
+} as const;
+
+/** P2-WP5. All require the "GarageTenant" policy — always call with `auth: true`. */
+export const JOB_PART_ENDPOINTS = {
+  create: '/api/v1/parts',
+  byId: (id: string) => `/api/v1/parts/${id}`,
+  update: (id: string) => `/api/v1/parts/${id}`,
+  byJob: (jobId: string) => `/api/v1/jobs/${jobId}/parts`,
+  transitionStatus: (id: string) => `/api/v1/parts/${id}/status-transitions`,
+} as const;
+
+/** P2-WP6. All require the "GarageTenant" policy — always call with `auth: true`. */
+export const INVOICE_ENDPOINTS = {
+  generateForJob: (jobId: string) => `/api/v1/jobs/${jobId}/invoices`,
+  byJob: (jobId: string) => `/api/v1/jobs/${jobId}/invoices`,
+  list: '/api/v1/invoices',
+  byId: (id: string) => `/api/v1/invoices/${id}`,
+  void: (id: string) => `/api/v1/invoices/${id}/void`,
+  paymentIntents: (id: string) => `/api/v1/invoices/${id}/payment-intents`,
+  payments: (id: string) => `/api/v1/invoices/${id}/payments`,
+} as const;
+
+/** Garage team lookups. Require the "GarageTenant" policy — always call with `auth: true`. */
+export const USER_ENDPOINTS = {
+  mechanics: '/api/v1/users/mechanics',
+} as const;
+
+/** Garage profile (name, currency, timezone). Requires the "GarageTenant" policy — always call with `auth: true`. */
+export const GARAGE_ENDPOINTS = {
+  profile: '/api/v1/garage/profile',
+} as const;
+
 /** Fallback copy used only when the server gave us no ProblemDetails title. */
 const GENERIC_ERROR_TITLE = 'Something went wrong. Please try again.';
 const NETWORK_ERROR_TITLE = 'Could not reach the server. Check your connection and try again.';

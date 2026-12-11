@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { Modal, ModalContent } from '@/components/ui/modal';
 import { searchCustomers } from '@/features/customers/api';
 import { getFloorBoard } from '@/features/jobs/api';
+import { canManageJobs, canViewCustomers } from '@/lib/permissions';
+import { useAuthStore } from '@/stores/authStore';
 import { JOB_STATUS_LABELS, type CustomerListItemDto, type FloorBoardCardDto } from '@/types/api';
 
 type SearchJob = FloorBoardCardDto & { status: string };
@@ -14,6 +16,10 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const [jobs, setJobs] = useState<SearchJob[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const role = useAuthStore((state) => state.user?.role);
+  // Technicians never call customer endpoints (D4): they search the open jobs they can see.
+  const showCustomers = canViewCustomers(role);
+  const showCheckIn = canManageJobs(role);
 
   useEffect(() => {
     if (!open) { setQuery(''); return; }
@@ -22,7 +28,9 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
     setError(false);
     const timeout = window.setTimeout(() => {
       Promise.all([
-        searchCustomers({ search: query.trim(), pageSize: 8, signal: controller.signal }),
+        showCustomers
+          ? searchCustomers({ search: query.trim(), pageSize: 8, signal: controller.signal })
+          : Promise.resolve({ items: [] as CustomerListItemDto[] }),
         getFloorBoard(controller.signal),
       ]).then(([customerResult, floor]) => {
         if (controller.signal.aborted) return;
@@ -33,18 +41,18 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     }, 180);
     return () => { controller.abort(); window.clearTimeout(timeout); };
-  }, [open, query]);
+  }, [open, query, showCustomers]);
 
   const needle = query.trim().toLowerCase();
   const matchingJobs = jobs.filter(job => `${job.jobNumber} ${job.vehicleDisplay} ${job.customerDisplayName}`.toLowerCase().includes(needle)).slice(0, 6);
   const close = () => onOpenChange(false);
   return (
     <Modal open={open} onOpenChange={onOpenChange}>
-      <ModalContent title="Jump to…" description="Search customers, or find an open job by number, vehicle or plate." className="command-dialog">
+      <ModalContent title="Jump to…" description={showCustomers ? 'Search customers, or find an open job by number, vehicle or plate.' : 'Find an open job by number or vehicle.'} className="command-dialog">
         <input autoFocus aria-label="Search customers and open jobs" placeholder="Customer, plate, vehicle or job number…" value={query} onChange={e => setQuery(e.target.value)} className="command-input" />
         <div className="command-shortcuts">
-          <Link to="/jobs/new" onClick={close}><span>+</span> Check in vehicle <kbd>↗</kbd></Link>
-          <Link to="/customers" onClick={close}><span>↗</span> Customers & vehicles <kbd>↗</kbd></Link>
+          {showCheckIn && <Link to="/jobs/new" onClick={close}><span>+</span> Check in vehicle <kbd>↗</kbd></Link>}
+          {showCustomers && <Link to="/customers" onClick={close}><span>↗</span> Customers & vehicles <kbd>↗</kbd></Link>}
           <Link to="/floor" onClick={close}><span>≡</span> Floor control <kbd>↗</kbd></Link>
         </div>
         <div aria-live="polite" className="command-results">

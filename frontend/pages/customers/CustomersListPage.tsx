@@ -7,7 +7,12 @@ import { KineticWheel } from '@/components/kinetic-wheel';
 import { CustomerFormModal } from '@/features/customers/CustomerFormModal';
 import * as customersApi from '@/features/customers/api';
 import { useCrumb } from '@/hooks/useCrumb';
+import { formatMoney } from '@/lib/format';
+import { CustomersNoAccess } from '@/features/customers/CustomersNoAccess';
+import { canManageCustomers, canViewCustomers } from '@/lib/permissions';
 import { ApiError } from '@/services/apiClient';
+import { useAuthStore } from '@/stores/authStore';
+import { useGarageCurrency } from '@/stores/garageStore';
 import type { CustomerDetailResponse, CustomerListItemDto } from '@/types/api';
 import './customers.css';
 
@@ -17,13 +22,13 @@ function initials(item: CustomerListItemDto): string {
   return ((item.firstName.trim()[0] ?? '') + ((item.lastName ?? '').trim()[0] ?? '')).toUpperCase() || '?';
 }
 
-function money(value: number, currency: string): string {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 2 }).format(value);
-}
-
 export function CustomersListPage() {
   useCrumb('CUSTOMERS & VEHICLES');
   const navigate = useNavigate();
+  const garageCurrency = useGarageCurrency();
+  const role = useAuthStore((state) => state.user?.role);
+  const canCreate = canManageCustomers(role);
+  const allowed = canViewCustomers(role);
   const [items, setItems] = useState<CustomerListItemDto[] | null>(null);
   const [details, setDetails] = useState<Record<string, CustomerDetailResponse>>({});
   const [totalCount, setTotalCount] = useState(0);
@@ -34,6 +39,7 @@ export function CustomersListPage() {
   const [isFormOpen, setIsFormOpen] = useState(false);
 
   useEffect(() => {
+    if (!allowed) return undefined;
     const controller = new AbortController();
     setError(null);
     setItems(null);
@@ -67,16 +73,21 @@ export function CustomersListPage() {
       }
     }, search ? 250 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [search, page, retry]);
+  }, [allowed, search, page, retry]);
 
   const vehicleCount = items?.reduce((total, item) => total + item.vehicleCount, 0) ?? 0;
   const allOnFile = !search.trim() && items !== null && items.length === totalCount;
   const allDetails = !!items?.length && items.every((item) => details[item.id]);
-  const currencies = new Set(Object.values(details).map((detail) => detail.balanceSummary.currency));
-  const balanceAvailable = allDetails && currencies.size === 1;
-  const balance = Object.values(details).reduce((total, detail) => total + detail.balanceSummary.outstandingBalance, 0);
-  const balanceCurrency = Object.values(details)[0]?.balanceSummary.currency ?? 'USD';
+  // balanceSummary is null when the server redacts money (mechanic): such details contribute nothing.
+  const summaries = Object.values(details).flatMap((detail) => (detail.balanceSummary ? [detail.balanceSummary] : []));
+  const balancesRedacted = Object.values(details).some((detail) => detail.balanceSummary === null);
+  const currencies = new Set(summaries.map((summary) => summary.currency));
+  const balanceAvailable = allDetails && !balancesRedacted && currencies.size === 1;
+  const balance = summaries.reduce((total, summary) => total + summary.outstandingBalance, 0);
+  const balanceCurrency = summaries[0]?.currency ?? garageCurrency;
   const pageCount = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+
+  if (!allowed) return <CustomersNoAccess testId="customers-no-access" />;
 
   return (
     <div className="customer-page">
@@ -91,7 +102,7 @@ export function CustomersListPage() {
                 `${totalCount} ${search.trim() ? 'MATCHING CUSTOMERS' : 'CUSTOMERS ON FILE'} · ${items.length} SHOWN`}
           </p>
         </div>
-        <Button className="h-9 rounded-lg" onClick={() => setIsFormOpen(true)} data-testid="new-customer-button"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>New customer</Button>
+        {canCreate && <Button className="h-9 rounded-lg" onClick={() => setIsFormOpen(true)} data-testid="new-customer-button"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>New customer</Button>}
       </div>
       <div className="customer-hero-sculpture"><KineticWheel /><span className="customer-sculpture-caption" aria-hidden="true">BUILT AROUND THE DRIVE.</span></div>
       </div>
@@ -99,7 +110,7 @@ export function CustomersListPage() {
       <div className="customer-kpis" aria-label="Customer overview">
         <div className="customer-kpi"><span>{search.trim() ? 'MATCHING CUSTOMERS' : 'CUSTOMERS'}</span><strong>{items === null || error ? '—' : totalCount}</strong><small>{search.trim() ? 'matching your search' : 'on file'}</small></div>
         <div className="customer-kpi"><span>VEHICLES</span><strong>{items === null || error ? '—' : vehicleCount}</strong><small>{allOnFile ? 'registered' : 'for customers shown'}</small></div>
-        <div className="customer-kpi customer-kpi-amber"><span>BALANCE DUE</span><strong>{balanceAvailable ? money(balance, balanceCurrency) : '—'}</strong><small>{balanceAvailable ? (allOnFile ? 'across customer accounts' : 'for customers shown') : 'awaiting account balances'}</small></div>
+        <div className="customer-kpi customer-kpi-amber"><span>BALANCE DUE</span><strong>{balanceAvailable ? formatMoney(balance, balanceCurrency) : '—'}</strong><small>{balanceAvailable ? (allOnFile ? 'across customer accounts' : 'for customers shown') : balancesRedacted ? 'hidden for your role' : 'awaiting account balances'}</small></div>
         <div className="customer-kpi customer-kpi-green"><span>REPEAT RATE</span><strong>—</strong><small>repeat-visit reporting unavailable</small></div>
       </div>
 
@@ -118,7 +129,7 @@ export function CustomersListPage() {
         ) : error ? (
           <div className="customer-state customer-state-error" data-testid="customers-error"><p>{error}</p><Button variant="outline" size="sm" onClick={() => setRetry((value) => value + 1)}>Try again</Button></div>
         ) : items.length === 0 ? (
-          <div className="customer-state" data-testid="customers-empty"><p>{search ? 'No customers match your search.' : 'No customers yet. Create the first one to get started.'}</p></div>
+          <div className="customer-state" data-testid="customers-empty"><p>{search ? 'No customers match your search.' : canCreate ? 'No customers yet. Create the first one to get started.' : 'No customers yet.'}</p></div>
         ) : (
           <>
             <div className="customer-directory-labels" aria-hidden="true"><span>CUSTOMER / VEHICLES</span><span>LAST JOB</span><span>HISTORY</span><span>BALANCE</span><span>ACCOUNT</span></div>
@@ -126,7 +137,8 @@ export function CustomersListPage() {
               const detail = details[item.id];
               const vehicle = detail?.vehicles[0];
               const latestJob = detail?.jobsHistory.recentJobs[0];
-              const outstanding = detail?.balanceSummary.outstandingBalance;
+              const balanceSummary = detail?.balanceSummary ?? null;
+              const outstanding = balanceSummary?.outstandingBalance;
               const tag = outstanding !== undefined && outstanding > 0 ? 'BALANCE DUE' : item.isFleet ? 'FLEET' : '';
               return (
                 <Link key={item.id} to={`/customers/${item.id}`} data-testid={`customer-row-${item.id}`} className="customer-directory-row">
@@ -140,7 +152,7 @@ export function CustomersListPage() {
                   </div>
                   <span className="customer-last-job" title={latestJob ? new Date(latestJob.openedAt).toLocaleString() : 'No job date available'}>{latestJob ? new Date(latestJob.openedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '—'}</span>
                   <span className="customer-job-count">{detail ? `${detail.jobsHistory.totalJobCount} job${detail.jobsHistory.totalJobCount === 1 ? '' : 's'}` : '—'}</span>
-                  <span className="customer-row-balance"><span className="sr-only">Balance: </span>{detail ? money(detail.balanceSummary.outstandingBalance, detail.balanceSummary.currency) : '—'}</span>
+                  <span className="customer-row-balance"><span className="sr-only">Balance: </span>{balanceSummary ? formatMoney(balanceSummary.outstandingBalance, balanceSummary.currency) : '—'}</span>
                   <span className="customer-tag-cell">{tag ? <span className={`customer-account-tag ${tag === 'FLEET' ? 'customer-account-tag-fleet' : ''}`}>{tag}</span> : <span className="customer-muted">—</span>}</span>
                 </Link>
               );

@@ -1,9 +1,12 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { signInAs } from '@/lib/test-utils';
 import { FloorPage } from '@/pages/FloorPage';
 import { ApiError } from '@/services/apiClient';
+import { resetAuthStore } from '@/stores/authStore';
+import { useGarageStore } from '@/stores/garageStore';
 import type { FloorBoardCardDto, FloorBoardColumnDto } from '@/types/api';
 
 vi.mock('@/features/jobs/api', () => ({
@@ -44,12 +47,27 @@ function renderFloor() {
   );
 }
 
+beforeEach(() => {
+  signInAs('advisor');
+});
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  resetAuthStore('unauthenticated');
 });
 
 describe('FloorPage', () => {
+  it('labels the cash panel with the garage currency, not a hard-coded USD', async () => {
+    useGarageStore.getState().setProfile({ name: 'G', currency: 'EUR', timezone: 'UTC' } as never);
+    mockedGetFloorBoard.mockReturnValue(new Promise(() => {}));
+    renderFloor();
+    const heading = screen.getByRole('heading', { name: 'Cash today' });
+    expect(heading.parentElement).toHaveTextContent('EUR');
+    expect(heading.parentElement).not.toHaveTextContent('USD');
+    useGarageStore.getState().reset();
+  });
+
   it('shows the loading state before the floor board resolves', () => {
     mockedGetFloorBoard.mockReturnValue(new Promise(() => {}));
 
@@ -64,6 +82,49 @@ describe('FloorPage', () => {
     renderFloor();
 
     expect(await screen.findByTestId('floor-error')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
+
+    mockedGetFloorBoard.mockResolvedValueOnce({
+      columns: [{ status: 'checked_in', cards: [makeCard()] }],
+    });
+    await userEvent.click(screen.getByRole('button', { name: /try again/i }));
+
+    expect(await screen.findByTestId('floor-card-j-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('floor-error')).toBeNull();
+    expect(mockedGetFloorBoard).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not show the shop hall as loading (or as an empty floor) when the board failed to load', async () => {
+    mockedGetFloorBoard.mockRejectedValue(new ApiError({ status: 500, title: 'Board unavailable.' }));
+
+    renderFloor();
+
+    expect(await screen.findByTestId('floor-error')).toHaveTextContent('Board unavailable.');
+    expect(screen.queryByLabelText('Shop hall')).toBeNull();
+    expect(screen.queryByText(/loading…/i)).toBeNull();
+    expect(screen.queryByTestId('floor-loading')).toBeNull();
+  });
+
+  it('labels an estimate_pending job in the Act now list ESTIMATE, not APPROVAL', async () => {
+    mockedGetFloorBoard.mockResolvedValue({
+      columns: [
+        { status: 'estimate_pending', cards: [makeCard()] },
+        { status: 'awaiting_approval', cards: [makeCard({ jobId: 'j-2', jobNumber: 'J-000002' })] },
+      ],
+    });
+
+    renderFloor();
+
+    const estimateRow = (await screen.findAllByText('J-000001'))
+      .map((el) => el.closest('a.floor-action'))
+      .find(Boolean) as HTMLElement;
+    expect(estimateRow).toHaveTextContent('ESTIMATE');
+    expect(estimateRow).not.toHaveTextContent('APPROVAL');
+
+    const approvalRow = (await screen.findAllByText('J-000002'))
+      .map((el) => el.closest('a.floor-action'))
+      .find(Boolean) as HTMLElement;
+    expect(approvalRow).toHaveTextContent('APPROVAL');
   });
 
   it('shows the empty state with no open jobs', async () => {
@@ -150,5 +211,16 @@ describe('FloorPage', () => {
 
     await userEvent.click(screen.getByTestId('check-in-vehicle-button'));
     expect(await screen.findByTestId('jobs-new-stub')).toBeInTheDocument();
+  });
+
+  it('hides the check in action from roles that cannot create jobs', async () => {
+    signInAs('mechanic');
+    mockedGetFloorBoard.mockResolvedValue({ columns: [] });
+
+    renderFloor();
+    await screen.findByTestId('floor-empty');
+
+    expect(screen.queryByTestId('check-in-vehicle-button')).toBeNull();
+    expect(screen.queryByRole('link', { name: /check in the first vehicle/i })).toBeNull();
   });
 });

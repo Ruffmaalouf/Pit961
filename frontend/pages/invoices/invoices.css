@@ -1,0 +1,123 @@
+/* P2-WP6 — Invoice document, payment panel and Money screen.
+   Same idiom as the job cockpit (job-panel, mono eyebrows, money summary) and the
+   prototype's Money screen / "Record payment" drawer: green collect action, amber
+   balance, mono figures. Panel chrome is themed by app/styles/atelier.css. */
+.invoice-page { color:#e8edef; min-width:0; }
+.invoice-back { display:inline-block; margin-bottom:13px; color:#a1b0bc; font:10px 'IBM Plex Mono',monospace; letter-spacing:.06em; }
+.invoice-back:hover { color:#e2892f; }
+.invoice-layout { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:14px; align-items:start; }
+.invoice-side { display:flex; flex-direction:column; gap:14px; min-width:0; position:sticky; top:88px; }
+.invoice-document { padding:20px 22px; min-width:0; }
+.invoice-doc-header { display:flex; justify-content:space-between; align-items:flex-start; gap:14px; flex-wrap:wrap; }
+.invoice-doc-header h1 { margin-top:4px; font:600 26px 'IBM Plex Mono',monospace; letter-spacing:-.01em; overflow-wrap:anywhere; }
+.invoice-doc-meta { margin-top:6px; display:flex; flex-wrap:wrap; gap:6px 16px; font:10.5px 'IBM Plex Mono',monospace; color:#9aafbf; text-transform:uppercase; letter-spacing:.04em; }
+.invoice-doc-meta a,.invoice-parties a { color:#a486ff; }
+.invoice-doc-meta a:hover,.invoice-parties a:hover { text-decoration:underline; }
+.invoice-document.is-voided .invoice-doc-header h1,.invoice-document.is-voided .invoice-totals dd { text-decoration:line-through; text-decoration-color:#d1564c99; }
+.invoice-parties { margin-top:18px; padding:14px 0; border-top:1px solid #31264a; border-bottom:1px solid #31264a; display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+.invoice-parties dd { margin-top:4px; font-size:13.5px; overflow-wrap:anywhere; }
+.invoice-lines { margin-top:6px; }
+.invoice-line { display:grid; grid-template-columns:62px minmax(0,1fr) 46px 100px 104px; gap:10px; align-items:center; padding:12px 0; border-bottom:1px solid #1c2124; font-size:13px; }
+.invoice-line-head { font:9px 'IBM Plex Mono',monospace; text-transform:uppercase; letter-spacing:.09em; color:#9aafbf; padding:10px 0; }
+.invoice-line .is-num { text-align:right; font-family:'IBM Plex Mono',monospace; font-size:12px; }
+.invoice-line .is-strong { font-weight:600; }
+.invoice-line-description { min-width:0; overflow-wrap:anywhere; font-weight:500; }
+.invoice-line-description small { display:block; margin-top:3px; font:9.5px 'IBM Plex Mono',monospace; color:#9aafbf; font-weight:400; }
+.invoice-line-empty { padding:18px 0; color:#9aafbf; font-size:12.5px; }
+.invoice-totals { margin:16px 0 0 auto; max-width:320px; display:flex; flex-direction:column; gap:8px; font-size:12.5px; }
+.invoice-totals div { display:flex; justify-content:space-between; gap:12px; }
+.invoice-totals dt { color:#9aafbf; }
+.invoice-totals dd { font-family:'IBM Plex Mono',monospace; font-weight:600; }
+.invoice-totals .is-total { border-top:1px solid #31264a; padding-top:9px; font-size:15px; }
+.invoice-totals .is-balance { border-top:1px solid #31264a; padding-top:9px; }
+.invoice-totals .is-balance dd { font-size:19px; }
+.invoice-totals .is-paid,.invoice-collected { color:#69cfa3; }
+.invoice-totals .is-due,.invoice-due { color:#e2a14f; }
+.invoice-totals .is-settled { color:#69cfa3; }
+.invoice-actions { margin-top:14px; display:flex; flex-wrap:wrap; gap:7px; }
+.invoice-pay-button { width:100%; min-height:38px; border-radius:9px; background:#59a97a; border:1px solid #6fc293; color:#08160e; font-size:13px; font-weight:600; transition:filter .15s; }
+.invoice-pay-button:hover { filter:brightness(1.1); }
+.invoice-settled { width:100%; min-height:38px; border-radius:9px; background:#181d1f; color:#9aafbf; display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:600; }
+.invoice-void-button { color:#e07b72; }
+.invoice-void-button:hover { color:#ff9a90; border-color:#d1564c; }
+.invoice-payments { list-style:none; margin:12px 0 0; padding:0; display:flex; flex-direction:column; }
+.invoice-payments li { padding:11px 0; border-bottom:1px solid #1c2124; }
+.invoice-payments li:last-child { border-bottom:0; padding-bottom:0; }
+.invoice-payment-head { display:flex; justify-content:space-between; gap:10px; align-items:baseline; }
+.invoice-payment-head strong { font:600 14px 'IBM Plex Mono',monospace; color:#69cfa3; }
+.invoice-payment-head span { font:9.5px 'IBM Plex Mono',monospace; text-transform:uppercase; letter-spacing:.06em; color:#c8d0d4; }
+.invoice-payment-ref { margin-top:4px; font:10px 'IBM Plex Mono',monospace; color:#c8d0d4; overflow-wrap:anywhere; }
+.invoice-payment-notes { margin-top:4px; font-size:12px; color:#aeb8bd; line-height:1.45; overflow-wrap:anywhere; }
+.invoice-payment-meta { margin-top:4px; font:9.5px 'IBM Plex Mono',monospace; color:#9aafbf; }
+.invoice-muted { margin-top:12px; font-size:12.5px; color:#9aafbf; }
+.invoice-banner { margin-bottom:12px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; border:1px solid; border-radius:8px; padding:9px 12px; font-size:12.5px; font-weight:500; }
+.invoice-banner.is-warning { color:var(--status-warning); border-color:var(--status-warning); background:var(--status-warning-soft); }
+.invoice-banner.is-critical { color:var(--status-critical); border-color:var(--status-critical); background:var(--status-critical-soft); }
+.invoice-banner.is-success { color:var(--status-success); border-color:var(--status-success); background:var(--status-success-soft); }
+.invoice-banner.is-muted { margin:14px 0 0; justify-content:flex-start; color:#c8d0d4; border-color:#4a3a63; background:#ffffff05; }
+.invoice-state { min-height:200px; padding:32px; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:10px; text-align:center; color:#9aafbf; font-size:13px; }
+.invoice-state strong { color:#e8edef; font-size:15px; font-weight:600; }
+.invoice-state p { max-width:380px; line-height:1.6; }
+.invoice-state a { color:#a486ff; font-size:12.5px; }
+.invoice-state.is-error { color:var(--status-critical); }
+/* Record-payment panel (prototype "Invoice / Paid / Remaining" box). */
+.invoice-pay-summary { border:1px solid #1e2427; border-radius:11px; background:#0c1011; padding:14px 15px; display:flex; flex-direction:column; gap:8px; font-size:13px; }
+.invoice-pay-summary div { display:flex; justify-content:space-between; gap:10px; }
+.invoice-pay-summary dt { color:#9aafbf; }
+.invoice-pay-summary dd { font-family:'IBM Plex Mono',monospace; }
+.invoice-pay-summary .is-remaining { border-top:1px solid #1c2124; padding-top:8px; }
+.invoice-pay-summary .is-remaining dt { color:#e8edef; font-weight:600; }
+.invoice-pay-summary .is-remaining dd { font-size:16px; font-weight:600; }
+.invoice-chip-button { padding:4px 10px; border:1px solid #2f3a40; border-radius:7px; font-size:11.5px; color:#c8d0d4; }
+.invoice-chip-button:hover:not(:disabled) { border-color:#61696e; color:#fff; }
+.invoice-chip-button:disabled { opacity:.5; }
+.invoice-pay-submit { background:#59a97a; color:#08160e; }
+.invoice-pay-submit:hover { background:#6fc293; }
+.invoice-void-statement { font-size:12.5px; line-height:1.6; color:#c8d0d4; border-left:2px solid #d1564c; padding-left:11px; }
+
+/* Money screen. KPI tiles, directory and pagination reuse customers.css. */
+.money-page .customer-page-heading { margin-bottom:4px; }
+.money-filters { display:flex; flex-wrap:wrap; gap:6px; }
+.money-filter { padding:6px 12px; border:1px solid #3a2d52; border-radius:8px; background:#120e21; color:#b9afcf; font:10.5px 'IBM Plex Mono',monospace; letter-spacing:.06em; text-transform:uppercase; }
+.money-filter:hover { border-color:#967db5; color:#eae4ff; }
+.money-filter[aria-pressed='true'] { border-color:#a486ff; background:#a486ff1c; color:#f4edff; }
+.money-kpi-unavailable > strong { color:#7f8d99 !important; }
+.money-row,.money-labels { display:grid; grid-template-columns:132px 96px minmax(140px,1fr) 92px 96px 96px 104px 92px; align-items:center; gap:12px; padding:13px 17px; }
+.money-labels { padding-top:12px; padding-bottom:12px; color:#b3a0cc; background:#1c122e; font:9px 'IBM Plex Mono',monospace; letter-spacing:.09em; border-bottom:1px solid #442661; }
+.money-row { border-bottom:1px solid #b494ee12; color:inherit; text-decoration:none; min-height:58px; transition:background .18s,box-shadow .18s; }
+.money-row:last-child { border-bottom:0; }
+.money-row:hover,.money-row:focus-visible { background:#703bff12; box-shadow:inset 3px 0 0 #3adfff; outline:none; }
+.money-row.is-voided { opacity:.62; }
+.money-row.is-voided .money-number { text-decoration:line-through; }
+.money-number { font:500 11.5px 'IBM Plex Mono',monospace; color:#dce8f2; overflow-wrap:anywhere; }
+.money-job { font:10.5px 'IBM Plex Mono',monospace; color:#b5c3cf; }
+.money-customer { min-width:0; font-size:13.5px; font-weight:500; color:#f5f1ff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.money-num { text-align:right; font:600 12px 'IBM Plex Mono',monospace; color:#dce8f2; }
+.money-num.is-paid { color:#69cfa3; }
+.money-num.is-due { color:#e2a14f; }
+.money-date { text-align:right; font:10.5px 'IBM Plex Mono',monospace; color:#97a8b7; }
+.money-labels > .is-num { text-align:right; }
+.money-currency-note { margin-top:10px; color:#91a2b0; font:9.5px 'IBM Plex Mono',monospace; letter-spacing:.06em; }
+
+@media (max-width:1100px) {
+  .invoice-layout { grid-template-columns:minmax(0,1fr); }
+  .invoice-side { position:static; }
+  .money-row,.money-labels { grid-template-columns:120px minmax(120px,1fr) 88px 92px 100px; }
+  .money-row > .money-job,.money-labels > .money-col-job,.money-row > .money-paid,.money-labels > .money-col-paid,.money-row > .money-date,.money-labels > .money-col-date { display:none; }
+}
+@media (max-width:620px) {
+  .invoice-document { padding:16px 14px; }
+  .invoice-parties { grid-template-columns:1fr; }
+  .invoice-line { grid-template-columns:minmax(0,1fr) 34px 84px; gap:8px; }
+  .invoice-line > :first-child,.invoice-line > :nth-child(4) { display:none; }
+  .money-row,.money-labels { grid-template-columns:minmax(0,1fr) 84px 92px; padding-left:12px; padding-right:12px; gap:8px; }
+  .money-row > .money-customer,.money-labels > .money-col-customer,.money-row > .money-total,.money-labels > .money-col-total { display:none; }
+}
+
+@media print {
+  .garage-navigation,.garage-header,.garage-grid,.garage-blueprint,.invoice-no-print,.invoice-side { display:none !important; }
+  .garage-shell,.garage-main,body { background:#fff !important; }
+  .invoice-layout { display:block; }
+  .garage-shell .invoice-document { background:#fff !important; border:0 !important; color:#000; padding:0; }
+  .invoice-document *,.invoice-document .job-eyebrow,.invoice-totals dt { color:#000 !important; }
+}

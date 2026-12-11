@@ -15,6 +15,11 @@ import { resetBrandingStore, useBrandingStore } from '@/stores/brandingStore';
 vi.mock('@/features/jobs/api', () => ({
   getFloorBoard: vi.fn(() => new Promise(() => {})),
 }));
+// P2-WP6 routes: same never-resolving transport, these tests only check registration.
+vi.mock('@/features/invoices/api', () => ({
+  listInvoices: vi.fn(() => new Promise(() => {})),
+  getInvoice: vi.fn(() => new Promise(() => {})),
+}));
 
 /**
  * Route-guard behaviour is tested against AppRoutes directly with the stores
@@ -127,5 +132,28 @@ describe('protected routes', () => {
 
     expect(screen.getByTestId('floor-page')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: /sign in/i })).toBeNull();
+  });
+
+  it('registers the Money screen and the invoice page inside the protected shell', () => {
+    signIn();
+    renderRoutes('/money');
+    expect(screen.getByTestId('app-sidebar')).toBeInTheDocument();
+    expect(screen.getByTestId('money-page')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-item-money')).toHaveAttribute('data-active', 'true');
+    cleanup();
+
+    renderRoutes('/invoices/8f2a0a0e-0000-4000-8000-000000000001');
+    expect(screen.getByTestId('invoice-loading')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-item-money')).toHaveAttribute('data-active', 'true');
+    cleanup();
+
+    renderRoutes('/invoices');
+    expect(screen.getByTestId('money-page')).toBeInTheDocument();
+  });
+
+  it('keeps the Money and invoice routes behind the login guard', () => {
+    renderRoutes('/money');
+    expect(screen.getByRole('heading', { name: /sign in/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('money-page')).toBeNull();
   });
 });

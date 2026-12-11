@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import { render, type RenderOptions } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { vi } from 'vitest';
+import { resetAuthStore, useAuthStore } from '@/stores/authStore';
 import type { AuthUser, BrandingConfig } from '@/types/api';
 
 /**
@@ -87,9 +88,15 @@ export function makeUser(overrides: Partial<AuthUser> = {}): AuthUser {
     garageName: 'Northgate Service Centre',
     email: 'operator@example.test',
     name: 'Operator One',
-    role: 'Owner',
+    role: 'owner',
     ...overrides,
   };
+}
+
+/** Puts the auth store into a signed-in state with the given (lower-case) role. */
+export function signInAs(role: string) {
+  resetAuthStore('authenticated');
+  useAuthStore.setState({ user: makeUser({ role }) });
 }
 
 /** Renders inside a MemoryRouter so route guards behave as they do in the app. */
