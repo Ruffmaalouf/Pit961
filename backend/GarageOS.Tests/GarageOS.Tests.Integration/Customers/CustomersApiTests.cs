@@ -60,7 +60,7 @@ public class CustomersApiTests(IntegrationTestFixture fixture)
         Assert.Equal(created.Id, detail!.Customer.Id);
         Assert.Empty(detail.Vehicles);
         Assert.Equal(0, detail.JobsHistory.TotalJobCount);
-        Assert.Equal(0m, detail.BalanceSummary.OutstandingBalance);
+        Assert.Equal(0m, detail.BalanceSummary!.OutstandingBalance);
     }
 
     [Fact]

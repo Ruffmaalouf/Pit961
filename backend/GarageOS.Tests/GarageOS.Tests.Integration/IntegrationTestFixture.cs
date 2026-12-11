@@ -1,4 +1,5 @@
 using GarageOS.Application.Abstractions;
+using GarageOS.Infrastructure.BackgroundJobs;
 using GarageOS.Infrastructure.Data;
 using GarageOS.Infrastructure.Data.Platform;
 using GarageOS.Tests.Integration.TestSupport;
@@ -35,13 +36,8 @@ public sealed class IntegrationTestFixture : WebApplicationFactory<Program>, IAs
 {
     private static readonly string[] IgnoredTables = ["__EFMigrationsHistory", "__ef_migrations_history_platform"];
 
-    // Null only when the schema genuinely has zero in-scope tables yet (true for all of
-    // WP-2 — the schema itself lands in WP-3). Respawn's own Respawner.CreateAsync throws
-    // if asked to build a delete graph over zero tables, so we detect that case up front
-    // via a real catalog query (not by swallowing exceptions) and no-op the reset until
-    // there is something to truncate. This still proves DB connectivity/reachability
-    // (the "fail loudly if unreachable" requirement) — it's the truncation step alone
-    // that's a legitimate no-op on a table-less schema.
+    // Created in InitializeAsync. InitializeAsync throws (rather than leaving this null and turning
+    // every reset into a silent no-op) when the schema has no tables, i.e. migrations were not applied.
     private Respawner? _respawner;
     private NpgsqlConnection _connection = null!;
 
@@ -54,6 +50,11 @@ public sealed class IntegrationTestFixture : WebApplicationFactory<Program>, IAs
     /// Tests MUST call <see cref="CapturingEmailService.Reset"/> between cases that use it
     /// (WP-4 forgot/reset-password tests run in a collection to avoid cross-test bleed).</summary>
     public CapturingEmailService CapturedEmails { get; } = new();
+
+    /// <summary>The primary host's password-reset queue; await <see cref="DrainTrackingPasswordResetQueue.WaitForDrainAsync"/>
+    /// to know the background consumer has finished everything enqueued so far.</summary>
+    public DrainTrackingPasswordResetQueue PasswordResetQueue =>
+        (DrainTrackingPasswordResetQueue)Services.GetRequiredService<IPasswordResetRequestQueue>();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -78,6 +79,13 @@ public sealed class IntegrationTestFixture : WebApplicationFactory<Program>, IAs
             // so this is the only way to recover it in a test (WP-4 brief §18).
             services.RemoveAll<IEmailService>();
             services.AddSingleton<IEmailService>(CapturedEmails);
+
+            // Wrap the (real) password-reset queue so tests can await "consumer drained" rather
+            // than sleeping. One wrapper per host: the queue is single-reader, so a host created
+            // via WithWebHostBuilder must get its own queue rather than share this host's.
+            services.RemoveAll<IPasswordResetRequestQueue>();
+            services.AddSingleton<IPasswordResetRequestQueue>(sp =>
+                new DrainTrackingPasswordResetQueue(ActivatorUtilities.CreateInstance<PasswordResetRequestQueue>(sp)));
         });
 
         // WP-4 is the first work package whose HTTP-level tests (AuthController) exercise
@@ -145,18 +153,29 @@ public sealed class IntegrationTestFixture : WebApplicationFactory<Program>, IAs
         _connection = new NpgsqlConnection(ConnectionString);
         await _connection.OpenAsync();
 
-        if (await HasAnyInScopeTableAsync(_connection))
+        // The schema has been migrated since WP-3. An empty schema would otherwise leave the
+        // respawner null and make every ResetDatabaseAsync() call a silent no-op, so tests
+        // would run against leaked data. Fail loudly instead. (The tests deliberately do NOT
+        // apply migrations themselves.)
+        if (!await HasAnyInScopeTableAsync(_connection))
         {
-            _respawner = await Respawner.CreateAsync(_connection, new RespawnerOptions
-            {
-                DbAdapter = DbAdapter.Postgres,
-                SchemasToInclude = ["public"],
-                // __EFMigrationsHistory must never be truncated — doing so would wipe
-                // EF Core's migration-tracking state on every test run (a known Respawn
-                // gotcha called out explicitly in WP-2).
-                TablesToIgnore = IgnoredTables.Select(t => (Respawn.Graph.Table)t).ToArray(),
-            });
+            throw new InvalidOperationException(
+                "The integration test database has no tables in the 'public' schema, so the " +
+                "per-test reset cannot work. Apply the EF Core migrations first, e.g. from " +
+                "backend/: dotnet ef database update --context AppDbContext " +
+                "--project GarageOS.Infrastructure/GarageOS.Infrastructure.csproj " +
+                "--startup-project GarageOS.Api/GarageOS.Api.csproj");
         }
+
+        _respawner = await Respawner.CreateAsync(_connection, new RespawnerOptions
+        {
+            DbAdapter = DbAdapter.Postgres,
+            SchemasToInclude = ["public"],
+            // __EFMigrationsHistory must never be truncated — doing so would wipe
+            // EF Core's migration-tracking state on every test run (a known Respawn
+            // gotcha called out explicitly in WP-2).
+            TablesToIgnore = IgnoredTables.Select(t => (Respawn.Graph.Table)t).ToArray(),
+        });
 
         await ResetDatabaseAsync();
     }
@@ -180,10 +199,12 @@ public sealed class IntegrationTestFixture : WebApplicationFactory<Program>, IAs
     /// WP-3 onward this performs a real truncation on every call.</summary>
     public async Task ResetDatabaseAsync()
     {
-        if (_respawner is not null)
+        if (_respawner is null)
         {
-            await _respawner.ResetAsync(_connection);
+            throw new InvalidOperationException("The test database respawner was not initialised.");
         }
+
+        await _respawner.ResetAsync(_connection);
     }
 
     async Task IAsyncLifetime.DisposeAsync()

@@ -179,6 +179,11 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .HasColumnType("numeric(12,2)")
                         .HasColumnName("discount_amount");
 
+                    b.Property<decimal>("DiscountPercent")
+                        .HasPrecision(7, 4)
+                        .HasColumnType("numeric(7,4)")
+                        .HasColumnName("discount_percent");
+
                     b.Property<Guid>("GarageId")
                         .HasColumnType("uuid")
                         .HasColumnName("garage_id");
@@ -257,6 +262,8 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
 
                     b.ToTable("estimates", null, t =>
                         {
+                            t.HasCheckConstraint("ck_estimates_discount_percent", "discount_percent >= 0 AND discount_percent <= 100");
+
                             t.HasCheckConstraint("ck_estimates_status", "status IN ('draft','sent','pending_owner_approval','approved','partially_approved','rejected','superseded')");
                         });
                 });
@@ -527,14 +534,20 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .HasColumnName("created_by");
 
                     b.Property<decimal>("DiscountAmount")
+                        .ValueGeneratedOnAdd()
                         .HasPrecision(12, 2)
                         .HasColumnType("numeric(12,2)")
+                        .HasDefaultValue(0m)
                         .HasColumnName("discount_amount");
 
                     b.Property<decimal?>("DisplayRateSnapshot")
                         .HasPrecision(12, 4)
                         .HasColumnType("numeric(12,4)")
                         .HasColumnName("display_rate_snapshot");
+
+                    b.Property<Guid?>("EstimateId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("estimate_id");
 
                     b.Property<Guid>("GarageId")
                         .HasColumnType("uuid")
@@ -555,8 +568,10 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
 
                     b.Property<string>("Status")
                         .IsRequired()
+                        .ValueGeneratedOnAdd()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)")
+                        .HasDefaultValue("unpaid")
                         .HasColumnName("status");
 
                     b.Property<decimal>("Subtotal")
@@ -565,8 +580,10 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .HasColumnName("subtotal");
 
                     b.Property<decimal>("TaxAmount")
+                        .ValueGeneratedOnAdd()
                         .HasPrecision(12, 2)
                         .HasColumnType("numeric(12,2)")
+                        .HasDefaultValue(0m)
                         .HasColumnName("tax_amount");
 
                     b.Property<decimal>("Total")
@@ -575,8 +592,10 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .HasColumnName("total");
 
                     b.Property<decimal>("TotalPaid")
+                        .ValueGeneratedOnAdd()
                         .HasPrecision(12, 2)
                         .HasColumnType("numeric(12,2)")
+                        .HasDefaultValue(0m)
                         .HasColumnName("total_paid");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
@@ -595,14 +614,21 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .HasColumnType("uuid")
                         .HasColumnName("voided_by");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id")
                         .HasName("pk_invoices");
 
                     b.HasIndex("CreatedBy")
                         .HasDatabaseName("ix_invoices_created_by");
 
-                    b.HasIndex("JobId")
-                        .HasDatabaseName("invoices_job_idx");
+                    b.HasIndex("EstimateId")
+                        .HasDatabaseName("invoices_estimate_idx")
+                        .HasFilter("estimate_id IS NOT NULL");
 
                     b.HasIndex("VoidedBy")
                         .HasDatabaseName("ix_invoices_voided_by");
@@ -611,9 +637,33 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .IsUnique()
                         .HasDatabaseName("invoices_number_idx");
 
+                    b.HasIndex("GarageId", "JobId")
+                        .HasDatabaseName("invoices_garage_job_idx");
+
+                    b.HasIndex("GarageId", "Status")
+                        .HasDatabaseName("invoices_garage_status_idx");
+
+                    b.HasIndex(new[] { "JobId" }, "invoices_job_active_idx")
+                        .IsUnique()
+                        .HasDatabaseName("invoices_job_active_idx")
+                        .HasFilter("status <> 'voided'");
+
+                    b.HasIndex(new[] { "JobId" }, "invoices_job_idx")
+                        .HasDatabaseName("invoices_job_idx");
+
                     b.ToTable("invoices", null, t =>
                         {
+                            t.HasCheckConstraint("ck_invoices_discount_nonnegative", "discount_amount >= 0");
+
                             t.HasCheckConstraint("ck_invoices_status", "status IN ('unpaid','partial','paid','voided','written_off')");
+
+                            t.HasCheckConstraint("ck_invoices_subtotal_nonnegative", "subtotal >= 0");
+
+                            t.HasCheckConstraint("ck_invoices_total_nonnegative", "total >= 0");
+
+                            t.HasCheckConstraint("ck_invoices_total_paid_nonnegative", "total_paid >= 0");
+
+                            t.HasCheckConstraint("ck_invoices_void_reason", "voided_at IS NULL OR void_reason IS NOT NULL");
                         });
                 });
 
@@ -1036,8 +1086,10 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .HasColumnName("notes");
 
                     b.Property<DateTimeOffset>("RecordedAt")
+                        .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
-                        .HasColumnName("recorded_at");
+                        .HasColumnName("recorded_at")
+                        .HasDefaultValueSql("now()");
 
                     b.Property<Guid?>("RecordedBy")
                         .HasColumnType("uuid")
@@ -1064,6 +1116,59 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         {
                             t.HasCheckConstraint("ck_payments_method", "method IN ('cash','card','bank_transfer','cheque','other')");
                         });
+                });
+
+            modelBuilder.Entity("GarageOS.Domain.Entities.PaymentIntent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<Guid>("GarageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("garage_id");
+
+                    b.Property<Guid>("IdempotencyKey")
+                        .HasColumnType("uuid")
+                        .HasColumnName("idempotency_key");
+
+                    b.Property<Guid>("InvoiceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("invoice_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_payment_intents");
+
+                    b.HasIndex("CreatedBy")
+                        .HasDatabaseName("ix_payment_intents_created_by");
+
+                    b.HasIndex("InvoiceId")
+                        .HasDatabaseName("payment_intents_invoice_idx");
+
+                    b.HasIndex("GarageId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("payment_intents_key_idx");
+
+                    b.HasIndex("GarageId", "InvoiceId", "CreatedBy")
+                        .IsUnique()
+                        .HasDatabaseName("payment_intents_open_per_user_idx")
+                        .HasFilter("consumed_at IS NULL");
+
+                    b.ToTable("payment_intents", (string)null);
                 });
 
             modelBuilder.Entity("GarageOS.Domain.Entities.RefreshToken", b =>
@@ -1512,6 +1617,12 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("fk_invoices_users_created_by");
 
+                    b.HasOne("GarageOS.Domain.Entities.Estimate", null)
+                        .WithMany()
+                        .HasForeignKey("EstimateId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("fk_invoices_estimates_estimate_id");
+
                     b.HasOne("GarageOS.Domain.Entities.Garage", null)
                         .WithMany()
                         .HasForeignKey("GarageId")
@@ -1665,6 +1776,30 @@ namespace GarageOS.Infrastructure.Data.Migrations.App
                         .HasForeignKey("RecordedBy")
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("fk_payments_users_recorded_by");
+                });
+
+            modelBuilder.Entity("GarageOS.Domain.Entities.PaymentIntent", b =>
+                {
+                    b.HasOne("GarageOS.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("fk_payment_intents_users_created_by");
+
+                    b.HasOne("GarageOS.Domain.Entities.Garage", null)
+                        .WithMany()
+                        .HasForeignKey("GarageId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("fk_payment_intents_garages_garage_id");
+
+                    b.HasOne("GarageOS.Domain.Entities.Invoice", null)
+                        .WithMany()
+                        .HasForeignKey("InvoiceId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("fk_payment_intents_invoices_invoice_id");
                 });
 
             modelBuilder.Entity("GarageOS.Domain.Entities.RefreshToken", b =>

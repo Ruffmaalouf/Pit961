@@ -2,6 +2,14 @@ using GarageOS.Domain.Entities;
 
 namespace GarageOS.Application.Abstractions;
 
+/// <summary>The money figures a service decision was computed from, re-verified by the
+/// repository on its tracked re-read (see UpdateApprovalRoutingStatusAsync).</summary>
+public sealed record EstimateFigures(decimal Subtotal, decimal DiscountAmount, decimal Total)
+{
+    public static EstimateFigures Of(Estimate estimate) =>
+        new(estimate.Subtotal, estimate.DiscountAmount, estimate.Total);
+}
+
 /// <summary>
 /// WP-5 brief §7/§8, extended P2-WP4. The single authoritative write surface for
 /// Estimate/EstimateItem rows. Guarded by EstimateMutationBoundaryTests
@@ -46,7 +54,12 @@ public interface IEstimateMutationRepository
     /// GarageOS.Application.Common.EstimateConcurrencyConflictException if the row's xmin
     /// changed since it was last read.
     /// </summary>
-    Task UpdateDiscountAsync(Guid estimateId, decimal discountAmount, decimal total, CancellationToken ct = default);
+    /// Fix round: also stores the percent the amount was computed from (Estimate.DiscountPercent).
+    /// Security re-verification: throws EstimateConcurrencyConflictException unless the row,
+    /// re-read inside this write, is still "draft" with Subtotal == <paramref name="expectedSubtotal"/>.
+    Task UpdateDiscountAsync(
+        Guid estimateId, decimal expectedSubtotal, decimal discountPercent, decimal discountAmount, decimal total,
+        CancellationToken ct = default);
 
     /// <summary>
     /// THE only method permitted to write Estimate.Status as part of the send/approve
@@ -57,7 +70,13 @@ public interface IEstimateMutationRepository
     /// EstimateConcurrencyConflictException if the row's xmin changed since it was last
     /// read.
     /// </summary>
-    Task UpdateApprovalRoutingStatusAsync(Guid estimateId, string status, CancellationToken ct = default);
+    /// Security re-verification: throws EstimateConcurrencyConflictException unless the row,
+    /// re-read inside this write, still has Status == <paramref name="expectedStatus"/> and
+    /// (when <paramref name="expectedFigures"/> is given -- submit) the same Subtotal/
+    /// DiscountAmount/Total the routing decision was computed from.
+    Task UpdateApprovalRoutingStatusAsync(
+        Guid estimateId, string expectedStatus, EstimateFigures? expectedFigures, string status,
+        CancellationToken ct = default);
 
     /// <summary>
     /// P2-WP4. Replaces an Estimate's item list wholesale (delete-all-and-reinsert, the
@@ -69,7 +88,16 @@ public interface IEstimateMutationRepository
     /// the two methods above. Throws EstimateConcurrencyConflictException if the row's xmin
     /// changed since it was last read.
     /// </summary>
-    Task<Estimate> ReplaceItemsAsync(Guid estimateId, IReadOnlyList<EstimateItem> items, CancellationToken ct = default);
+    /// Fix round (Security H-1): items whose Id matches an existing line of the estimate update
+    /// that line in place (keeping its Id); others are inserted; unmatched existing lines are
+    /// deleted. When <paramref name="preserveStoredCost"/> is true (a caller who may not see
+    /// cost) a matched line keeps its STORED UnitCost and a new line stores 0, whatever the
+    /// supplied items carry. A matched line keeps its stored cost only while its Type and
+    /// PartNumber are unchanged; otherwise it is treated as a new line (cost 0).
+    /// Security re-verification: throws EstimateConcurrencyConflictException unless the row,
+    /// re-read inside this write, is still "draft".
+    Task<Estimate> ReplaceItemsAsync(
+        Guid estimateId, IReadOnlyList<EstimateItem> items, bool preserveStoredCost, CancellationToken ct = default);
 
     /// <summary>
     /// THE only method permitted to write Estimate.Status/ApprovalMethod/ApprovedByName/
@@ -79,11 +107,16 @@ public interface IEstimateMutationRepository
     /// status transition... MUST use a differently-named method"). Callers outside
     /// EstimateManagementService are a bypass-protection violation. Throws
     /// EstimateConcurrencyConflictException if the row's xmin changed since it was last
-    /// read.
+    /// read. Fix round (contract §2): also the only writer of EstimateItem.ApprovalStatus --
+    /// "approved" marks every line approved, "rejected" every line rejected, and
+    /// "partially_approved" marks the lines in <paramref name="approvedItemIds"/> approved and
+    /// every other line rejected, in the same SaveChanges as the estimate row.
+    /// Security re-verification: throws EstimateConcurrencyConflictException unless the row,
+    /// re-read inside this write, is still "sent".
     /// </summary>
     Task<Estimate> RecordCustomerApprovalAsync(
         Guid estimateId, string status, string approvalMethod, string? approvedByName,
-        CancellationToken ct = default);
+        IReadOnlySet<Guid>? approvedItemIds, CancellationToken ct = default);
 
     /// <summary>
     /// P2-WP4, Owner Decision #3. Marks the parent Estimate "superseded" and inserts a new
@@ -96,7 +129,10 @@ public interface IEstimateMutationRepository
     /// xmin no longer matches), and nothing it staged -- including the new child row -- is
     /// persisted, since a failed SaveChangesAsync commits nothing. Callers outside
     /// EstimateManagementService are a bypass-protection violation.
+    /// Residual QA finding (revision lost update): the carried-forward items are copied from
+    /// the parent's CURRENT items inside this write (after its tracked parent re-read, in the
+    /// same save), never supplied by the caller -- so an item replace committed after the
+    /// caller's own read is either carried or makes this write a 409, never silently lost.
     /// </summary>
-    Task<Estimate> CreateRevisionAsync(
-        Guid parentEstimateId, IReadOnlyList<EstimateItem> carriedItems, CancellationToken ct = default);
+    Task<Estimate> CreateRevisionAsync(Guid parentEstimateId, Guid createdBy, CancellationToken ct = default);
 }

@@ -23,7 +23,12 @@ using GarageOS.Application.RepairTasks;
 using GarageOS.Infrastructure.Data.RepairTasks;
 using GarageOS.Application.JobParts;
 using GarageOS.Infrastructure.Data.JobParts;
+using GarageOS.Application.Invoices;
+using GarageOS.Infrastructure.Data.Invoices;
+using GarageOS.Infrastructure.Data.Payments;
+using GarageOS.Infrastructure.Data.Garages;
 using GarageOS.Infrastructure.Data.Seed;
+using GarageOS.Infrastructure.Data.Users;
 using GarageOS.Infrastructure.Email;
 using GarageOS.Infrastructure.Security;
 using GarageOS.Infrastructure.Security.Authorization;
@@ -46,7 +51,47 @@ builder.Host.UseSerilog((context, services, configuration) => configuration
     .Enrich.FromLogContext());
 
 // --- Services ------------------------------------------------------------
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    // Fix round: System.Text.Json's own exception messages ("The JSON value could not be
+    // converted to System.Nullable`1[System.Decimal]. Path: ...") are never copied into
+    // ModelState -- the error keeps the exception instead, so neither `title` nor the
+    // `errors` dictionary can surface CLR type names (the dictionary then reads "The input
+    // was not valid.").
+    .AddJsonOptions(json => json.AllowInputFormatterExceptionMessages = false)
+    .ConfigureApiBehaviorOptions(options =>
+{
+    // Same ValidationProblemDetails body [ApiController] produces by default (status 400,
+    // "errors" dictionary kept for any client that reads it), except the human-facing
+    // `title` carries the first concrete validation message ("The Make field is required.")
+    // instead of the generic "One or more validation errors occurred.", so the frontend --
+    // which surfaces ProblemDetails.title verbatim -- shows something actionable. Fix round:
+    // ANY body-parse failure (malformed JSON, a value of the wrong type, an unreadable body)
+    // gets the fixed title "The request body is invalid." -- such failures are recognised by
+    // an exception on the model error, or by the JSON-path ("$...") / body-level ("") key the
+    // input formatter files them under.
+    options.InvalidModelStateResponseFactory = context =>
+    {
+        var factory = context.HttpContext.RequestServices.GetRequiredService<Microsoft.AspNetCore.Mvc.Infrastructure.ProblemDetailsFactory>();
+        var problem = factory.CreateValidationProblemDetails(context.HttpContext, context.ModelState);
+        var bodyParseFailed = context.ModelState.Any(entry =>
+            entry.Value is { Errors.Count: > 0 }
+            && (entry.Key.Length == 0 || entry.Key.StartsWith('$')
+                || entry.Value.Errors.Any(e => e.Exception is not null)));
+        var firstMessage = bodyParseFailed
+            ? null
+            : context.ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Where(e => e.Exception is null && !string.IsNullOrWhiteSpace(e.ErrorMessage))
+                .Select(e => e.ErrorMessage)
+                .FirstOrDefault();
+        problem.Title = firstMessage ?? "The request body is invalid.";
+
+        var result = new BadRequestObjectResult(problem);
+        result.ContentTypes.Add("application/problem+json");
+        result.ContentTypes.Add("application/problem+xml");
+        return result;
+    };
+});
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddHealthChecks();
@@ -214,6 +259,7 @@ builder.Services.AddSingleton<IAuthorizationHandler, EstimateApprovalThresholdHa
 // ICurrentTenant/HttpContextCurrentTenant above.
 builder.Services.AddScoped<IBusinessRuleAuthorizer, AspNetBusinessRuleAuthorizer>();
 builder.Services.AddScoped<IEstimateMutationRepository, EstimateMutationRepository>();
+builder.Services.AddScoped<IEstimateQueryRepository, EstimateQueryRepository>();
 builder.Services.AddScoped<EstimateDiscountService>();
 builder.Services.AddScoped<EstimateApprovalService>();
 // P2-WP4 -- Estimate/Discount/Approval vertical slice. EstimateManagementService depends
@@ -237,6 +283,11 @@ builder.Services.AddScoped<VehicleManagementService>();
 // authoritative write surface for Job/JobHistoryEntry, enforced by JobMutationBoundaryTests.
 builder.Services.AddScoped<IJobMutationRepository, JobMutationRepository>();
 builder.Services.AddScoped<IJobQueryRepository, JobQueryRepository>();
+// Final decisions contract D3: the single "job assigned to this mechanic" rule (SQL predicate)
+// and the application gate every job-scoped read/mutation goes through.
+builder.Services.AddScoped<IJobAssignmentQueryRepository, JobAssignmentQueryRepository>();
+builder.Services.AddScoped<JobAccessScope>();
+builder.Services.AddScoped<IUserQueryRepository, UserQueryRepository>();
 builder.Services.AddScoped<JobManagementService>();
 builder.Services.AddScoped<JobStatusService>();
 builder.Services.AddScoped<FloorBoardService>();
@@ -246,9 +297,26 @@ builder.Services.AddScoped<FloorBoardService>();
 // JobPartMutationBoundaryTests. Both services depend on IJobQueryRepository (registered
 // above) to validate a new row's parent JobId.
 builder.Services.AddScoped<IRepairTaskMutationRepository, RepairTaskMutationRepository>();
+builder.Services.AddScoped<IRepairTaskQueryRepository, RepairTaskQueryRepository>();
 builder.Services.AddScoped<RepairTaskService>();
 builder.Services.AddScoped<IJobPartMutationRepository, JobPartMutationRepository>();
 builder.Services.AddScoped<JobPartService>();
+
+// P2-WP6 -- Invoice & Payment. IInvoiceMutationRepository is the sole writer of invoice
+// generation/void state; IPaymentMutationRepository is the sole writer of Payment/
+// PaymentIntent rows and of Invoice.TotalPaid + payment-driven status (enforced by
+// InvoiceMutationBoundaryTests/PaymentMutationBoundaryTests). IUnitOfWork composes the
+// invoice write with JobStatusService's job transition in one transaction on the shared
+// scoped AppDbContext.
+builder.Services.AddScoped<IUnitOfWork, EfUnitOfWork>();
+builder.Services.AddScoped<IInvoiceMutationRepository, InvoiceMutationRepository>();
+builder.Services.AddScoped<IInvoiceQueryRepository, InvoiceQueryRepository>();
+builder.Services.AddScoped<IPaymentMutationRepository, PaymentMutationRepository>();
+builder.Services.AddScoped<InvoiceService>();
+builder.Services.AddScoped<PaymentService>();
+
+// Fix round (QA M2) -- read-only garage profile (name/currency/timezone) for the frontend.
+builder.Services.AddScoped<IGarageProfileQueryRepository, GarageProfileQueryRepository>();
 
 // Sliding-window rate limiters, partitioned by remote IP (WP-4 brief §15). Real-IP
 // resolution behind a reverse proxy (X-Forwarded-For trust) is deferred per Decision #5

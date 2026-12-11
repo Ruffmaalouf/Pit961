@@ -38,7 +38,11 @@ public interface IRepairTaskMutationRepository
     /// RepairTaskService are a bypass-protection violation. Performs an explicit
     /// fromStatus compare-and-swap in addition to the xmin check -- see
     /// RepairTaskConcurrencyConflictException's doc comment for why both are needed.
-    /// Throws RepairTaskConcurrencyConflictException on either kind of race.</summary>
+    /// Throws RepairTaskConcurrencyConflictException on either kind of race.
+    /// When <paramref name="requiredAssignedMechanicId"/> is given (the caller is a mechanic
+    /// acting under the own-task rule) the row being written must still be assigned to that
+    /// mechanic; a task reassigned since the caller's check is the same conflict.</summary>
     Task<RepairTask> TransitionStatusAsync(
-        Guid repairTaskId, string fromStatus, string toStatus, CancellationToken ct = default);
+        Guid repairTaskId, string fromStatus, string toStatus, CancellationToken ct = default,
+        Guid? requiredAssignedMechanicId = null);
 }

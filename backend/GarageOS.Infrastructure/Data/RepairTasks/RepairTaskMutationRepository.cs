@@ -57,7 +57,8 @@ public sealed class RepairTaskMutationRepository(AppDbContext db) : IRepairTaskM
     }
 
     public async Task<RepairTask> TransitionStatusAsync(
-        Guid repairTaskId, string fromStatus, string toStatus, CancellationToken ct = default)
+        Guid repairTaskId, string fromStatus, string toStatus, CancellationToken ct = default,
+        Guid? requiredAssignedMechanicId = null)
     {
         // Mirrors JobMutationRepository.TransitionStatusAsync's SingleOrDefaultAsync + null
         // check exactly: a concurrent transition that already moved this row out of scope
@@ -74,6 +75,15 @@ public sealed class RepairTaskMutationRepository(AppDbContext db) : IRepairTaskM
         // needed (mirrors JobMutationRepository.TransitionStatusAsync's identical
         // reasoning).
         if (task.Status != fromStatus)
+        {
+            throw new RepairTaskConcurrencyConflictException(repairTaskId);
+        }
+
+        // Own-task rule, re-checked on the row about to be written: a task reassigned to
+        // someone else between the service's check and this write is a conflict, not a
+        // status change on another mechanic's task. (A reassignment that commits after this
+        // read is caught by the xmin check on save.)
+        if (requiredAssignedMechanicId is not null && task.AssignedMechanicId != requiredAssignedMechanicId)
         {
             throw new RepairTaskConcurrencyConflictException(repairTaskId);
         }

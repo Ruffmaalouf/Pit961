@@ -38,6 +38,6 @@ public sealed record CustomerBalanceSummaryDto(
 
 public sealed record CustomerDetailResponse(
     CustomerDto Customer, IReadOnlyList<VehicleSummaryDto> Vehicles,
-    CustomerJobsHistorySummaryDto JobsHistory, CustomerBalanceSummaryDto BalanceSummary);
+    CustomerJobsHistorySummaryDto JobsHistory, CustomerBalanceSummaryDto? BalanceSummary);
 
 public sealed record CustomerSoftDeleteResponse(bool HadOpenJobs);

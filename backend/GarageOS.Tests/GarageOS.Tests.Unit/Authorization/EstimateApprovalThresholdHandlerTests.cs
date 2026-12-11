@@ -13,6 +13,9 @@ public class EstimateApprovalThresholdHandlerTests
 {
     private static readonly Guid GarageId = Guid.NewGuid();
 
+    // D6: the threshold now travels on the resource (the garage setting); 500.00 is the default.
+    private const decimal DefaultThreshold = 500.00m;
+
     private static ClaimsPrincipal BuildPrincipal(Guid? garageId, string role) =>
         new(new ClaimsIdentity(BuildClaims(garageId, role), authenticationType: "Test"));
 
@@ -36,7 +39,7 @@ public class EstimateApprovalThresholdHandlerTests
     {
         var principal = BuildPrincipal(GarageId, "advisor");
 
-        var context = await RunAsync(principal, new EstimateApprovalAuthorizationResource(GarageId, 500.00m));
+        var context = await RunAsync(principal, new EstimateApprovalAuthorizationResource(GarageId, 500.00m, DefaultThreshold));
 
         Assert.True(context.HasSucceeded);
     }
@@ -49,7 +52,7 @@ public class EstimateApprovalThresholdHandlerTests
     {
         var principal = BuildPrincipal(GarageId, role);
 
-        var context = await RunAsync(principal, new EstimateApprovalAuthorizationResource(GarageId, 500.01m));
+        var context = await RunAsync(principal, new EstimateApprovalAuthorizationResource(GarageId, 500.01m, DefaultThreshold));
 
         Assert.False(context.HasSucceeded);
         Assert.Contains(context.FailureReasons, r => r.Message == "requires_owner_approval");
@@ -61,7 +64,7 @@ public class EstimateApprovalThresholdHandlerTests
         var principal = BuildPrincipal(Guid.NewGuid(), "owner");
         var otherGarageId = Guid.NewGuid();
 
-        var context = await RunAsync(principal, new EstimateApprovalAuthorizationResource(otherGarageId, 100.00m));
+        var context = await RunAsync(principal, new EstimateApprovalAuthorizationResource(otherGarageId, 100.00m, DefaultThreshold));
 
         Assert.False(context.HasSucceeded);
         Assert.Contains(context.FailureReasons, r => r.Message == "tenant_mismatch");
@@ -72,9 +75,28 @@ public class EstimateApprovalThresholdHandlerTests
     {
         var principal = BuildPrincipal(garageId: null, role: "owner");
 
-        var context = await RunAsync(principal, new EstimateApprovalAuthorizationResource(GarageId, 100.00m));
+        var context = await RunAsync(principal, new EstimateApprovalAuthorizationResource(GarageId, 100.00m, DefaultThreshold));
 
         Assert.False(context.HasSucceeded);
         Assert.Contains(context.FailureReasons, r => r.Message == "tenant_mismatch");
+    }
+
+    // ---- D6: a non-default garage threshold is honoured exactly (strictly greater routes) ----
+
+    [Theory]
+    [InlineData(300.00, true)]
+    [InlineData(300.01, false)]
+    [InlineData(500.00, false)] // the old constant no longer applies
+    public async Task NonDefaultThreshold300_IsHonoured(decimal subtotal, bool expectedSuccess)
+    {
+        var principal = BuildPrincipal(GarageId, "owner");
+
+        var context = await RunAsync(principal, new EstimateApprovalAuthorizationResource(GarageId, subtotal, 300.00m));
+
+        Assert.Equal(expectedSuccess, context.HasSucceeded);
+        if (!expectedSuccess)
+        {
+            Assert.Contains(context.FailureReasons, r => r.Message == "requires_owner_approval");
+        }
     }
 }

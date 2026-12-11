@@ -335,11 +335,14 @@ public class EstimatesApiTests(IntegrationTestFixture fixture)
         var (token, garageId, _) = await SeedAuthenticatedUserAsync(role: "owner");
         var job = await ResourceSeedHelpers.SeedJobAsync(fixture, garageId);
         var client = fixture.CreateClient();
-        var estimate = await CreateEstimateViaApiAsync(client, token, job.Id, Item(1, 200m));
+        // Fix round (QA M1): a partial approval names the approved lines (and must leave one
+        // declined), so the estimate carries two lines and the first is approved.
+        var estimate = await CreateEstimateViaApiAsync(client, token, job.Id, Item(1, 200m), Item(1, 50m));
         await client.SendAsync(Authorized(HttpMethod.Post, $"/api/v1/estimates/{estimate.Id}/submit", token));
 
         var request = Authorized(HttpMethod.Post, $"/api/v1/estimates/{estimate.Id}/customer-approval", token);
-        request.Content = JsonContent.Create(new RecordCustomerApprovalRequest(validDecision, "in_person", "Jane"));
+        IReadOnlyList<Guid>? approvedIds = validDecision == "partially_approved" ? [estimate.Items[0].Id] : null;
+        request.Content = JsonContent.Create(new RecordCustomerApprovalRequest(validDecision, "in_person", "Jane", approvedIds));
         var response = await client.SendAsync(request);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -576,7 +579,7 @@ public class EstimatesApiTests(IntegrationTestFixture fixture)
         // Estimate must never both succeed and produce two revisions both claiming
         // RevisionNumber 2.
         await fixture.ResetDatabaseAsync();
-        var (token, garageId, _) = await SeedAuthenticatedUserAsync(role: "owner");
+        var (token, garageId, userId) = await SeedAuthenticatedUserAsync(role: "owner");
         var job = await ResourceSeedHelpers.SeedJobAsync(fixture, garageId);
         var client = fixture.CreateClient();
         var estimate = await CreateEstimateViaApiAsync(client, token, job.Id, Item(1, 300m));
@@ -588,16 +591,42 @@ public class EstimatesApiTests(IntegrationTestFixture fixture)
         await using var dbB = fixture.CreateAppDbContext(new FakeCurrentTenant { GarageId = garageId });
         var repoA = new GarageOS.Infrastructure.Data.Estimates.EstimateMutationRepository(dbA);
         var repoB = new GarageOS.Infrastructure.Data.Estimates.EstimateMutationRepository(dbB);
-        // Two distinct EstimateItem instances (each gets its own client-generated Id) --
-        // sharing one instance/list between both calls would produce a spurious
-        // pk_estimate_items collision that has nothing to do with the actual race being
-        // proven here (the parent's xmin-guarded UPDATE).
-        List<EstimateItem> NewItems() => new() { new() { Type = "part", Description = "Item", Quantity = 1, UnitPrice = 300m } };
+        // (The repository copies the parent's current items itself -- residual QA finding,
+        // revision lost update -- so each racer builds its own fresh item instances.)
 
-        var resultA = await repoA.CreateRevisionAsync(estimate.Id, NewItems());
+        // Genuinely parallel: both calls are started before either is awaited, each on its own
+        // DbContext/repository, and released together from a barrier so neither can finish
+        // before the other has started. Whichever commits first wins; the other must be
+        // rejected with the conflict exception (either via the xmin guard, or -- if it read
+        // after the winner's commit -- via the explicit "already superseded" check).
+        using var startGate = new ManualResetEventSlim(false);
+        Task<Estimate> Race(GarageOS.Infrastructure.Data.Estimates.EstimateMutationRepository repo) =>
+            Task.Run(() =>
+            {
+                startGate.Wait();
+                return repo.CreateRevisionAsync(estimate.Id, userId);
+            });
+        var raceA = Race(repoA);
+        var raceB = Race(repoB);
+        startGate.Set();
+        var winners = new List<Estimate>();
+        var failures = new List<Exception>();
+        foreach (var race in new[] { raceA, raceB })
+        {
+            try
+            {
+                winners.Add(await race);
+            }
+            catch (Exception ex)
+            {
+                failures.Add(ex);
+            }
+        }
 
-        await Assert.ThrowsAsync<GarageOS.Application.Common.EstimateConcurrencyConflictException>(
-            () => repoB.CreateRevisionAsync(estimate.Id, NewItems()));
+        var resultA = Assert.Single(winners);
+        var loser = Assert.Single(failures);
+        Assert.IsType<GarageOS.Application.Common.EstimateConcurrencyConflictException>(loser);
+
 
         await using var verifyDb = fixture.CreateAppDbContext(new FakeCurrentTenant { GarageId = garageId });
         var revisions = await verifyDb.Estimates.Where(e => e.JobId == job.Id).ToListAsync();

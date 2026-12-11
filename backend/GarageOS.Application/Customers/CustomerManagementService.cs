@@ -43,13 +43,26 @@ public sealed class CustomerManagementService(
 {
     private const int JobsHistoryPageSize = 10;
 
-    // Plain role-membership check, not an IBusinessRuleAuthorizer policy -- see
-    // RolePermissionException's doc comment for why. "owner"/"manager" matches the exact
-    // role strings already used by DiscountLimitRequirement's ManagerCapPercent gate.
-    private static readonly HashSet<string> SoftDeleteAllowedRoles = new(StringComparer.Ordinal) { "owner", "manager" };
+    // Customer's text columns carry no length limit in CustomerConfiguration (only NOT NULL
+    // on first_name/phone); R3 adds application caps with the shared TextLimits wording.
+    private static void ValidateCustomer(
+        string firstName, string? lastName, string phone, string? whatsapp, string? email, string? notes)
+    {
+        RequestValidation.Required(firstName, "First name");
+        RequestValidation.Required(phone, "Phone");
+        RequestValidation.MaxLength(firstName, TextLimits.MaxPersonNameLength, "First name");
+        RequestValidation.MaxLength(lastName, TextLimits.MaxPersonNameLength, "Last name");
+        RequestValidation.MaxLength(phone, TextLimits.MaxPhoneLength, "Phone");
+        RequestValidation.MaxLength(whatsapp, TextLimits.MaxPhoneLength, "WhatsApp");
+        RequestValidation.MaxLength(email, TextLimits.MaxEmailLength, "Email");
+        RequestValidation.MaxLength(notes, TextLimits.MaxNotesLength, "Notes");
+    }
 
     public async Task<Customer> CreateAsync(CreateCustomerFields fields, CancellationToken ct = default)
     {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.FrontDesk, "Customer.Create");
+        ValidateCustomer(fields.FirstName, fields.LastName, fields.Phone, fields.Whatsapp, fields.Email, fields.Notes);
+
         var customer = new Customer
         {
             GarageId = currentTenant.GarageId,
@@ -66,6 +79,9 @@ public sealed class CustomerManagementService(
 
     public async Task<Customer?> UpdateAsync(Guid customerId, UpdateCustomerFields fields, CancellationToken ct = default)
     {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.FrontDesk, "Customer.Update");
+        ValidateCustomer(fields.FirstName, fields.LastName, fields.Phone, fields.Whatsapp, fields.Email, fields.Notes);
+
         var existing = await customers.FindByIdAsync(customerId, ct);
         if (existing is null)
         {
@@ -82,9 +98,13 @@ public sealed class CustomerManagementService(
     }
 
     /// <summary>Returns null if not found/cross-tenant. Throws RolePermissionException if
-    /// the current role isn't owner/manager.</summary>
+    /// the current role isn't owner (final decisions contract D1: soft-delete is Owner-only).
+    /// The role check runs first: it depends only on the caller, so a denied role learns
+    /// nothing about whether the customer exists.</summary>
     public async Task<CustomerSoftDeleteResult?> SoftDeleteAsync(Guid customerId, CancellationToken ct = default)
     {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.OwnerOnly, "Customer.SoftDelete");
+
         var existing = await customers.FindByIdAsync(customerId, ct);
         if (existing is null)
         {
@@ -93,32 +113,35 @@ public sealed class CustomerManagementService(
 
         TenantGuard.EnsureOwned(existing.GarageId, currentTenant);
 
-        if (!SoftDeleteAllowedRoles.Contains(currentTenant.Role))
-        {
-            throw new RolePermissionException("Customer.SoftDelete");
-        }
-
         var hadOpenJobs = await customersRead.HasOpenJobsAsync(customerId, ct);
         await customers.SoftDeleteAsync(customerId, currentTenant.UserId, ct);
         return new CustomerSoftDeleteResult(hadOpenJobs);
     }
 
+    // D4 (matrix Special Rule 6): a mechanic has no access to customer records at all --
+    // list/search, detail and vehicles-by-customer are 403 before any lookup.
     public Task<CustomerSearchResult> SearchAsync(
-        string? search, bool? isFleet, int page, int pageSize, CancellationToken ct = default) =>
-        customersRead.SearchAsync(search, isFleet, page, pageSize, ct);
+        string? search, bool? isFleet, int page, int pageSize, CancellationToken ct = default)
+    {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.NonMechanic, "Customer.View");
+        return customersRead.SearchAsync(search, isFleet, page, pageSize, ct);
+    }
 
     /// <summary>Returns null if the customer is not found/cross-tenant, otherwise the
     /// customer's vehicles (possibly empty). Used by CustomersController's nested
     /// GET /customers/{customerId}/vehicles route without paying for the jobs-history +
-    /// balance-summary composition GetDetailAsync also does.</summary>
+    /// balance-summary composition GetDetailAsync also does. 403 for a mechanic (D4).</summary>
     public async Task<IReadOnlyList<Vehicle>?> ListVehiclesForCustomerAsync(Guid customerId, CancellationToken ct = default)
     {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.NonMechanic, "Customer.View");
         var customer = await customersRead.FindByIdAsync(customerId, ct);
         return customer is null ? null : await vehiclesRead.ListByCustomerAsync(customerId, ct);
     }
 
+    /// <summary>403 for a mechanic (D4).</summary>
     public async Task<CustomerDetail?> GetDetailAsync(Guid customerId, CancellationToken ct = default)
     {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.NonMechanic, "Customer.View");
         var customer = await customersRead.FindByIdAsync(customerId, ct);
         if (customer is null)
         {

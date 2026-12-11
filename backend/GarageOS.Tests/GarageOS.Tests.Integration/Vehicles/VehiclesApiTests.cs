@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using GarageOS.Api.Contracts;
 using GarageOS.Application.Abstractions;
+using GarageOS.Domain.Entities;
 using GarageOS.Tests.Integration.TenantIsolation;
 using GarageOS.Tests.Integration.TestSupport;
 using Microsoft.Extensions.DependencyInjection;
@@ -95,25 +96,36 @@ public class VehiclesApiTests(IntegrationTestFixture fixture)
         var tenants = new TwoTenantFixture();
         await tenants.SeedAsync(fixture);
         var otherCustomer = await ResourceSeedHelpers.SeedCustomerAsync(fixture, tenants.TenantB.Garage.Id);
-        await ResourceSeedHelpers.SeedVehicleAsync(fixture, tenants.TenantB.Garage.Id, otherCustomer.Id);
+        // The OTHER tenant owns a vehicle with exactly the normalized plate + country the
+        // request below will produce, so a leak in tenant scoping would surface as a warning.
+        await using (var otherDb = fixture.CreateAppDbContext(new FakeCurrentTenant { GarageId = tenants.TenantB.Garage.Id }))
+        {
+            otherDb.Vehicles.Add(new Vehicle
+            {
+                GarageId = tenants.TenantB.Garage.Id,
+                CustomerId = otherCustomer.Id,
+                PlateNumber = "XTEN777",
+                PlateCountry = "LB",
+                Make = "Other",
+                Model = "Tenant",
+            });
+            await otherDb.SaveChangesAsync();
+        }
         var client = fixture.CreateClient();
 
-        // ResourceSeedHelpers.SeedVehicleAsync generates a random plate, so instead seed
-        // an explicit cross-tenant match via a second helper-driven vehicle with a known
-        // plate through the DbContext directly is more code than needed here -- simpler
-        // to just prove the mechanism generically: the duplicate check for a plate that
-        // does NOT exist in this tenant returns no warning regardless of what exists
-        // cross-tenant. The tenant-scoping itself is proven precisely by
-        // VehiclesTenantIsolationTests.DuplicatePlateCheck_IsTenantScoped (DbContext-level,
-        // exact-plate match).
+        // Different raw formatting (lowercase, inner whitespace) that normalizes to XTEN777/LB.
         var request = Authorized(HttpMethod.Post, "/api/v1/vehicles", token);
         request.Content = JsonContent.Create(new CreateVehicleRequest(
-            customer.Id, "UNIQUE001", "LB", "Ford", "Focus",
+            customer.Id, "xten 777", " lb ", "Ford", "Focus",
             null, null, null, null, null, null, null, null, null));
         var response = await client.SendAsync(request);
 
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<VehicleMutationResponse>();
-        Assert.False(body!.DuplicateWarning.HasDuplicates);
+        Assert.Equal("XTEN777", body!.Vehicle.PlateNumber);
+        Assert.Equal("LB", body.Vehicle.PlateCountry);
+        Assert.False(body.DuplicateWarning.HasDuplicates);
+        Assert.Empty(body.DuplicateWarning.Matches);
     }
 
     [Fact]

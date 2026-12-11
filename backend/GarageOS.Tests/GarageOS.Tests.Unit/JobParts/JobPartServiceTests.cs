@@ -39,7 +39,10 @@ public class JobPartServiceTests
         public Task<IReadOnlyList<JobHistoryEntry>> GetHistoryAsync(Guid jobId, CancellationToken ct = default) =>
             throw new NotSupportedException("Not exercised by JobPartServiceTests.");
 
-        public Task<FloorBoardResult> GetFloorBoardAsync(CancellationToken ct = default) =>
+        public Task<JobDisplayNames> GetDisplayNamesAsync(Guid garageId, Guid customerId, Guid vehicleId, Guid? primaryMechanicId, Guid? secondaryMechanicId, CancellationToken ct = default) =>
+            throw new NotSupportedException("Not exercised.");
+
+        public Task<FloorBoardResult> GetFloorBoardAsync(Guid? assignedToMechanicId, bool customerFirstNameOnly, CancellationToken ct = default) =>
             throw new NotSupportedException("Not exercised by JobPartServiceTests.");
     }
 
@@ -136,7 +139,7 @@ public class JobPartServiceTests
         var tenant = new FakeCurrentTenant { Role = "owner" };
         var jobsRead = new FakeJobQueryRepository { Job = null };
         var repo = new FakeJobPartMutationRepository();
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.CreateAsync(ValidCreateFields(Guid.NewGuid()));
 
@@ -151,7 +154,7 @@ public class JobPartServiceTests
         var job = MakeJob(Guid.NewGuid());
         var jobsRead = new FakeJobQueryRepository { Job = job };
         var repo = new FakeJobPartMutationRepository();
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         await Assert.ThrowsAsync<TenantOwnershipException>(
             () => service.CreateAsync(ValidCreateFields(job.Id)));
@@ -172,7 +175,7 @@ public class JobPartServiceTests
         var job = MakeJob(tenant.GarageId, jobStatus);
         var jobsRead = new FakeJobQueryRepository { Job = job };
         var repo = new FakeJobPartMutationRepository();
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.CreateAsync(ValidCreateFields(job.Id));
 
@@ -184,15 +187,13 @@ public class JobPartServiceTests
     [InlineData(JobStatuses.Approved)]
     [InlineData(JobStatuses.InProgress)]
     [InlineData(JobStatuses.Completed)]
-    [InlineData(JobStatuses.Invoiced)]
-    [InlineData(JobStatuses.Closed)]
     public async Task CreateAsync_JobApprovedOrLater_Succeeds(string jobStatus)
     {
         var tenant = new FakeCurrentTenant { Role = "owner" };
         var job = MakeJob(tenant.GarageId, jobStatus);
         var jobsRead = new FakeJobQueryRepository { Job = job };
         var repo = new FakeJobPartMutationRepository();
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.CreateAsync(ValidCreateFields(job.Id));
 
@@ -209,7 +210,7 @@ public class JobPartServiceTests
         var job = MakeJob(tenant.GarageId);
         var jobsRead = new FakeJobQueryRepository { Job = job };
         var repo = new FakeJobPartMutationRepository();
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         await Assert.ThrowsAsync<RolePermissionException>(
             () => service.CreateAsync(ValidCreateFields(job.Id)));
@@ -226,7 +227,7 @@ public class JobPartServiceTests
         var job = MakeJob(tenant.GarageId);
         var jobsRead = new FakeJobQueryRepository { Job = job };
         var repo = new FakeJobPartMutationRepository();
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.CreateAsync(ValidCreateFields(job.Id));
 
@@ -241,7 +242,7 @@ public class JobPartServiceTests
         var job = MakeJob(tenant.GarageId);
         var jobsRead = new FakeJobQueryRepository { Job = job };
         var repo = new FakeJobPartMutationRepository();
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.CreateAsync(new CreateJobPartFields(
             job.Id, "Brake pad set", null, null, null, 0, 10m, 20m, "garage"));
@@ -258,9 +259,10 @@ public class JobPartServiceTests
     public async Task UpdateFieldsAsync_MechanicOrAccountantRole_ThrowsRolePermissionException(string role)
     {
         var tenant = new FakeCurrentTenant { Role = role };
-        var part = MakePart(tenant.GarageId, JobPartStatuses.Needed);
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
+        var part = MakePart(tenant.GarageId, JobPartStatuses.Needed, job.Id);
         var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, new FakeJobQueryRepository(), tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         await Assert.ThrowsAsync<RolePermissionException>(() => service.UpdateFieldsAsync(
             part.Id, new UpdateJobPartFields("New name", null, 1, 10m, 20m)));
@@ -271,15 +273,54 @@ public class JobPartServiceTests
     public async Task UpdateFieldsAsync_AdvisorRole_Succeeds()
     {
         var tenant = new FakeCurrentTenant { Role = "advisor" };
-        var part = MakePart(tenant.GarageId, JobPartStatuses.Needed);
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
+        var part = MakePart(tenant.GarageId, JobPartStatuses.Needed, job.Id);
         var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, new FakeJobQueryRepository(), tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.UpdateFieldsAsync(
             part.Id, new UpdateJobPartFields("New name", null, 2, 10m, 20m));
 
         Assert.Equal(JobPartMutationOutcome.Ok, result.Outcome);
         Assert.Equal("New name", result.JobPart!.Name);
+    }
+
+    [Theory]
+    [InlineData(JobStatuses.CheckedIn)]
+    [InlineData(JobStatuses.EstimatePending)]
+    [InlineData(JobStatuses.AwaitingApproval)]
+    [InlineData(JobStatuses.Cancelled)]
+    [InlineData(JobStatuses.Deleted)]
+    public async Task UpdateFieldsAsync_JobNotActivated_ReturnsJobNotApproved_NeverWrites(string jobStatus)
+    {
+        // Same gate/outcome CreateAsync and TransitionStatusAsync apply. (Fix round: the role
+        // check now runs first; an owner passes it and is then stopped by the gate.)
+        var tenant = new FakeCurrentTenant { Role = "owner" };
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId, jobStatus);
+        var part = MakePart(tenant.GarageId, JobPartStatuses.Needed, job.Id);
+        var repo = new FakeJobPartMutationRepository { JobPart = part };
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
+
+        var result = await service.UpdateFieldsAsync(
+            part.Id, new UpdateJobPartFields("New name", null, 2, 10m, 20m));
+
+        Assert.Equal(JobPartMutationOutcome.JobNotApproved, result.Outcome);
+        Assert.Equal(0, repo.UpdateFieldsCallCount);
+    }
+
+    [Fact]
+    public async Task UpdateFieldsAsync_ParentJobMissing_ReturnsJobNotApproved_NeverWrites()
+    {
+        var tenant = new FakeCurrentTenant { Role = "owner" };
+        var part = MakePart(tenant.GarageId, JobPartStatuses.Needed);
+        var repo = new FakeJobPartMutationRepository { JobPart = part };
+        var service = new JobPartService(repo, new FakeJobQueryRepository { Job = null }, tenant, TestScopes.AllAssigned(tenant));
+
+        var result = await service.UpdateFieldsAsync(
+            part.Id, new UpdateJobPartFields("New name", null, 2, 10m, 20m));
+
+        Assert.Equal(JobPartMutationOutcome.JobNotApproved, result.Outcome);
+        Assert.Equal(0, repo.UpdateFieldsCallCount);
     }
 
     // ---- Transition: BLOCKER B1 -- job-activation gate ----------------------------------
@@ -296,7 +337,7 @@ public class JobPartServiceTests
         var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId, jobStatus);
         var part = MakePart(tenant.GarageId, JobPartStatuses.Needed, job.Id);
         var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.TransitionStatusAsync(part.Id, JobPartStatuses.Ordered, null, null);
 
@@ -310,7 +351,7 @@ public class JobPartServiceTests
         var tenant = new FakeCurrentTenant { Role = "owner" };
         var part = MakePart(tenant.GarageId, JobPartStatuses.Needed);
         var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, new FakeJobQueryRepository { Job = null }, tenant);
+        var service = new JobPartService(repo, new FakeJobQueryRepository { Job = null }, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.TransitionStatusAsync(part.Id, JobPartStatuses.Ordered, null, null);
 
@@ -330,7 +371,7 @@ public class JobPartServiceTests
         var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
         var part = MakePart(tenant.GarageId, from, job.Id);
         var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var ex = await Assert.ThrowsAsync<InvalidJobPartStatusTransitionException>(
             () => service.TransitionStatusAsync(part.Id, to, null, null));
@@ -340,36 +381,72 @@ public class JobPartServiceTests
         Assert.Equal(0, repo.TransitionCallCount);
     }
 
-    [Theory]
-    [InlineData("mechanic")]
-    [InlineData("manager")]
-    [InlineData("owner")]
-    public async Task TransitionStatusAsync_OrdinaryTransition_MechanicManagerOwnerAllowed(string role)
+    // ---- D10: per-action part transition role matrix (replaces the old "ordinary
+    // transitions: mechanic/manager/owner" and "advisor never transitions" tests) ----------
+
+    private static readonly string[] AllRoles = ["owner", "manager", "advisor", "mechanic", "accountant"];
+
+    // from, to, roles allowed (every other role must get RolePermissionException).
+    public static TheoryData<string, string, string> D10Transitions => new()
     {
-        var tenant = new FakeCurrentTenant { Role = role };
-        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
-        var part = MakePart(tenant.GarageId, JobPartStatuses.Needed, job.Id);
-        var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, jobsRead, tenant);
+        // Procurement needed -> searching -> ordered -> arrived: owner, manager, advisor.
+        { JobPartStatuses.Needed, JobPartStatuses.Searching, "owner,manager,advisor" },
+        { JobPartStatuses.Needed, JobPartStatuses.Ordered, "owner,manager,advisor" },
+        { JobPartStatuses.Searching, JobPartStatuses.Ordered, "owner,manager,advisor" },
+        { JobPartStatuses.Ordered, JobPartStatuses.Arrived, "owner,manager,advisor" },
+        // Install: owner, manager, mechanic.
+        { JobPartStatuses.Arrived, JobPartStatuses.Installed, "owner,manager,mechanic" },
+        // Flag issue: owner, manager, advisor, mechanic.
+        { JobPartStatuses.Ordered, JobPartStatuses.IssueWrongPart, "owner,manager,advisor,mechanic" },
+        { JobPartStatuses.Arrived, JobPartStatuses.IssueDamaged, "owner,manager,advisor,mechanic" },
+        // Return: owner, manager.
+        { JobPartStatuses.Arrived, JobPartStatuses.Returned, "owner,manager" },
+        { JobPartStatuses.Installed, JobPartStatuses.Returned, "owner,manager" },
+        // Issue resolution (unchanged): owner, manager.
+        { JobPartStatuses.IssueWrongPart, JobPartStatuses.Searching, "owner,manager" },
+        { JobPartStatuses.IssueDamaged, JobPartStatuses.Ordered, "owner,manager" },
+    };
 
-        var result = await service.TransitionStatusAsync(part.Id, JobPartStatuses.Ordered, null, null);
+    [Theory, MemberData(nameof(D10Transitions))]
+    public async Task TransitionStatusAsync_D10RoleMatrix_EachRoleEachAction(string from, string to, string allowedCsv)
+    {
+        var allowed = allowedCsv.Split(',');
+        foreach (var role in AllRoles)
+        {
+            var tenant = new FakeCurrentTenant { Role = role };
+            var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
+            var part = MakePart(tenant.GarageId, from, job.Id);
+            var repo = new FakeJobPartMutationRepository { JobPart = part };
+            var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
-        Assert.Equal(JobPartMutationOutcome.Ok, result.Outcome);
+            if (allowed.Contains(role))
+            {
+                var result = await service.TransitionStatusAsync(part.Id, to, "Wrong size", "Box damaged");
+                Assert.True(JobPartMutationOutcome.Ok == result.Outcome, $"{role}: {from}->{to} should be allowed, got {result.Outcome}");
+                Assert.Equal(1, repo.TransitionCallCount);
+            }
+            else
+            {
+                var ex = await Record.ExceptionAsync(() => service.TransitionStatusAsync(part.Id, to, "Wrong size", "Box damaged"));
+                Assert.True(ex is RolePermissionException, $"{role}: {from}->{to} should be 403, got {ex?.GetType().Name ?? "no exception"}");
+                Assert.Equal(0, repo.TransitionCallCount);
+            }
+        }
     }
 
-    [Theory]
-    [InlineData("advisor")]
-    [InlineData("accountant")]
-    public async Task TransitionStatusAsync_AdvisorOrAccountant_NeverAuthorizedToMutate(string role)
+    [Fact]
+    public async Task TransitionStatusAsync_MechanicOnANonAssignedJob_IsNotFound_BeforeTheRoleCheck()
     {
-        var tenant = new FakeCurrentTenant { Role = role };
+        var tenant = new FakeCurrentTenant { Role = "mechanic" };
         var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
-        var part = MakePart(tenant.GarageId, JobPartStatuses.Needed, job.Id);
+        var part = MakePart(tenant.GarageId, JobPartStatuses.Arrived, job.Id);
         var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var assignments = new FakeJobAssignmentQueryRepository { AssignAll = false };
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.With(assignments, tenant));
 
-        await Assert.ThrowsAsync<RolePermissionException>(
-            () => service.TransitionStatusAsync(part.Id, JobPartStatuses.Ordered, null, null));
+        var result = await service.TransitionStatusAsync(part.Id, JobPartStatuses.Installed, null, null);
+
+        Assert.Equal(JobPartMutationOutcome.NotFound, result.Outcome);
         Assert.Equal(0, repo.TransitionCallCount);
     }
 
@@ -380,7 +457,7 @@ public class JobPartServiceTests
         var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
         var part = MakePart(tenant.GarageId, JobPartStatuses.Arrived, job.Id);
         var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.TransitionStatusAsync(part.Id, JobPartStatuses.Returned, null, null);
 
@@ -395,7 +472,7 @@ public class JobPartServiceTests
         var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
         var part = MakePart(tenant.GarageId, JobPartStatuses.Arrived, job.Id);
         var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.TransitionStatusAsync(part.Id, JobPartStatuses.Returned, "Wrong size", null);
 
@@ -411,7 +488,7 @@ public class JobPartServiceTests
         var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
         var part = MakePart(tenant.GarageId, JobPartStatuses.Arrived, job.Id);
         var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         await Assert.ThrowsAsync<RolePermissionException>(
             () => service.TransitionStatusAsync(part.Id, JobPartStatuses.Returned, "Wrong size", null));
@@ -427,7 +504,7 @@ public class JobPartServiceTests
         var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
         var part = MakePart(tenant.GarageId, from, job.Id);
         var repo = new FakeJobPartMutationRepository { JobPart = part };
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.TransitionStatusAsync(part.Id, to, null, "Received the wrong bracket");
 
@@ -443,7 +520,7 @@ public class JobPartServiceTests
         var (mechanicJobsRead, mechanicJob) = MakeActivatedJobsRead(mechanic.GarageId);
         var mechanicPart = MakePart(mechanic.GarageId, from, mechanicJob.Id);
         var mechanicRepo = new FakeJobPartMutationRepository { JobPart = mechanicPart };
-        var mechanicService = new JobPartService(mechanicRepo, mechanicJobsRead, mechanic);
+        var mechanicService = new JobPartService(mechanicRepo, mechanicJobsRead, mechanic, TestScopes.AllAssigned(mechanic));
 
         await Assert.ThrowsAsync<RolePermissionException>(
             () => mechanicService.TransitionStatusAsync(mechanicPart.Id, to, null, null));
@@ -453,7 +530,7 @@ public class JobPartServiceTests
         var (ownerJobsRead, ownerJob) = MakeActivatedJobsRead(owner.GarageId);
         var ownerPart = MakePart(owner.GarageId, from, ownerJob.Id);
         var ownerRepo = new FakeJobPartMutationRepository { JobPart = ownerPart };
-        var ownerService = new JobPartService(ownerRepo, ownerJobsRead, owner);
+        var ownerService = new JobPartService(ownerRepo, ownerJobsRead, owner, TestScopes.AllAssigned(owner));
 
         var result = await ownerService.TransitionStatusAsync(ownerPart.Id, to, null, null);
         Assert.Equal(JobPartMutationOutcome.Ok, result.Outcome);
@@ -466,7 +543,7 @@ public class JobPartServiceTests
         var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
         var part = MakePart(tenant.GarageId, JobPartStatuses.Needed, job.Id);
         var repo = new FakeJobPartMutationRepository { JobPart = part, ThrowConcurrencyConflict = true };
-        var service = new JobPartService(repo, jobsRead, tenant);
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.TransitionStatusAsync(part.Id, JobPartStatuses.Ordered, null, null);
 
@@ -478,7 +555,7 @@ public class JobPartServiceTests
     {
         var tenant = new FakeCurrentTenant();
         var repo = new FakeJobPartMutationRepository { JobPart = null };
-        var service = new JobPartService(repo, new FakeJobQueryRepository(), tenant);
+        var service = new JobPartService(repo, new FakeJobQueryRepository(), tenant, TestScopes.AllAssigned(tenant));
 
         var result = await service.TransitionStatusAsync(Guid.NewGuid(), JobPartStatuses.Ordered, null, null);
 
@@ -501,12 +578,155 @@ public class JobPartServiceTests
         {
             var part = MakePart(tenant.GarageId, chain[i], job.Id);
             var repo = new FakeJobPartMutationRepository { JobPart = part };
-            var service = new JobPartService(repo, jobsRead, tenant);
+            var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
 
             var returnReason = chain[i + 1] == JobPartStatuses.Returned ? "End of chain test" : null;
             var result = await service.TransitionStatusAsync(part.Id, chain[i + 1], returnReason, null);
 
             Assert.Equal(JobPartMutationOutcome.Ok, result.Outcome);
         }
+    }
+
+    // ---- Fix round (QA M3 + small items) ------------------------------------------------
+
+    [Theory]
+    [InlineData(JobStatuses.Invoiced)]
+    [InlineData(JobStatuses.Closed)]
+    public async Task CreateAndUpdate_OnInvoicedOrClosedJob_ReturnJobInvoiced_NeverWrite(string jobStatus)
+    {
+        var tenant = new FakeCurrentTenant { Role = "owner" };
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId, jobStatus);
+        var part = MakePart(tenant.GarageId, JobPartStatuses.Installed, job.Id);
+        var repo = new FakeJobPartMutationRepository { JobPart = part };
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
+
+        var create = await service.CreateAsync(ValidCreateFields(job.Id));
+        var update = await service.UpdateFieldsAsync(part.Id, new UpdateJobPartFields("X", null, 1, 1m, 1m));
+
+        Assert.Equal(JobPartMutationOutcome.JobInvoiced, create.Outcome);
+        Assert.Equal(JobPartMutationOutcome.JobInvoiced, update.Outcome);
+        Assert.Equal(0, repo.InsertCallCount);
+        Assert.Equal(0, repo.UpdateFieldsCallCount);
+    }
+
+    [Theory]
+    [InlineData(JobStatuses.Invoiced, JobPartStatuses.Needed, JobPartStatuses.Ordered)]
+    [InlineData(JobStatuses.Closed, JobPartStatuses.Ordered, JobPartStatuses.IssueDamaged)]
+    public async Task Transition_OnInvoicedOrClosedJob_OtherThanReturned_ReturnsJobInvoiced(string jobStatus, string from, string to)
+    {
+        var tenant = new FakeCurrentTenant { Role = "owner" };
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId, jobStatus);
+        var part = MakePart(tenant.GarageId, from, job.Id);
+        var repo = new FakeJobPartMutationRepository { JobPart = part };
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
+
+        var result = await service.TransitionStatusAsync(part.Id, to, null, null);
+
+        Assert.Equal(JobPartMutationOutcome.JobInvoiced, result.Outcome);
+        Assert.Equal(0, repo.TransitionCallCount);
+    }
+
+    [Theory]
+    [InlineData(JobStatuses.Invoiced)]
+    [InlineData(JobStatuses.Closed)]
+    public async Task Transition_ToReturned_StaysAllowedOnInvoicedOrClosedJob_ForManager(string jobStatus)
+    {
+        var tenant = new FakeCurrentTenant { Role = "manager" };
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId, jobStatus);
+        var part = MakePart(tenant.GarageId, JobPartStatuses.Installed, job.Id);
+        var repo = new FakeJobPartMutationRepository { JobPart = part };
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
+
+        var result = await service.TransitionStatusAsync(part.Id, JobPartStatuses.Returned, "Wrong size", null);
+
+        Assert.Equal(JobPartMutationOutcome.Ok, result.Outcome);
+        Assert.Equal(JobPartStatuses.Returned, part.Status);
+    }
+
+    [Fact]
+    public async Task Transition_ToReturned_OnInvoicedJob_ByMechanic_IsStill403()
+    {
+        var tenant = new FakeCurrentTenant { Role = "mechanic" };
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId, JobStatuses.Invoiced);
+        var part = MakePart(tenant.GarageId, JobPartStatuses.Installed, job.Id);
+        var service = new JobPartService(new FakeJobPartMutationRepository { JobPart = part }, jobsRead, tenant, TestScopes.AllAssigned(tenant));
+
+        await Assert.ThrowsAsync<RolePermissionException>(
+            () => service.TransitionStatusAsync(part.Id, JobPartStatuses.Returned, "Wrong size", null));
+    }
+
+    [Theory]
+    [InlineData("mechanic", JobStatuses.CheckedIn)]
+    [InlineData("mechanic", JobStatuses.Invoiced)]
+    [InlineData("accountant", JobStatuses.AwaitingApproval)]
+    public async Task UpdateFieldsAsync_RoleIsCheckedBeforeTheJobGate(string role, string jobStatus)
+    {
+        var tenant = new FakeCurrentTenant { Role = role };
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId, jobStatus);
+        var part = MakePart(tenant.GarageId, JobPartStatuses.Needed, job.Id);
+        var repo = new FakeJobPartMutationRepository { JobPart = part };
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
+
+        await Assert.ThrowsAsync<RolePermissionException>(
+            () => service.UpdateFieldsAsync(part.Id, new UpdateJobPartFields("X", null, 1, 1m, 1m)));
+        Assert.Equal(0, repo.UpdateFieldsCallCount);
+    }
+
+    [Theory]
+    [InlineData("vendor")]
+    [InlineData("Garage")]
+    [InlineData("")]
+    public async Task CreateAsync_SuppliedByOutsideTheAllowList_Throws400(string suppliedBy)
+    {
+        var tenant = new FakeCurrentTenant { Role = "owner" };
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
+        var repo = new FakeJobPartMutationRepository();
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
+
+        var ex = await Assert.ThrowsAsync<RequestValidationException>(
+            () => service.CreateAsync(ValidCreateFields(job.Id) with { SuppliedBy = suppliedBy }));
+
+        Assert.Equal("Supplied by must be one of: garage, customer.", ex.Title);
+        Assert.Equal(0, repo.InsertCallCount);
+    }
+
+    [Fact]
+    public async Task CreateAsync_CustomerSuppliedPart_Succeeds()
+    {
+        var tenant = new FakeCurrentTenant { Role = "owner" };
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
+        var service = new JobPartService(new FakeJobPartMutationRepository(), jobsRead, tenant, TestScopes.AllAssigned(tenant));
+
+        var result = await service.CreateAsync(ValidCreateFields(job.Id) with { SuppliedBy = "customer" });
+
+        Assert.Equal(JobPartMutationOutcome.Ok, result.Outcome);
+        Assert.Equal("customer", result.JobPart!.SuppliedBy);
+    }
+
+    [Fact]
+    public async Task CreateAndUpdate_TextOverTheLimits_Throw400()
+    {
+        var tenant = new FakeCurrentTenant { Role = "owner" };
+        var (jobsRead, job) = MakeActivatedJobsRead(tenant.GarageId);
+        var part = MakePart(tenant.GarageId, JobPartStatuses.Needed, job.Id);
+        var repo = new FakeJobPartMutationRepository { JobPart = part };
+        var service = new JobPartService(repo, jobsRead, tenant, TestScopes.AllAssigned(tenant));
+
+        var name = await Assert.ThrowsAsync<RequestValidationException>(
+            () => service.CreateAsync(ValidCreateFields(job.Id) with { Name = new string('n', 201) }));
+        var number = await Assert.ThrowsAsync<RequestValidationException>(
+            () => service.UpdateFieldsAsync(part.Id, new UpdateJobPartFields("ok", new string('p', 101), 1, 1m, 1m)));
+        var supplier = await Assert.ThrowsAsync<RequestValidationException>(
+            () => service.CreateAsync(ValidCreateFields(job.Id) with { SupplierNameSnapshot = new string('s', 201) }));
+        var reason = await Assert.ThrowsAsync<RequestValidationException>(
+            () => service.TransitionStatusAsync(part.Id, JobPartStatuses.Ordered, null, new string('i', 2001)));
+
+        Assert.Equal("Part name must be 200 characters or fewer.", name.Title);
+        Assert.Equal("Part number must be 100 characters or fewer.", number.Title);
+        Assert.Equal("Supplier name must be 200 characters or fewer.", supplier.Title);
+        Assert.Equal("Issue note must be 2000 characters or fewer.", reason.Title);
+        Assert.Equal(0, repo.InsertCallCount);
+        Assert.Equal(0, repo.UpdateFieldsCallCount);
+        Assert.Equal(0, repo.TransitionCallCount);
     }
 }

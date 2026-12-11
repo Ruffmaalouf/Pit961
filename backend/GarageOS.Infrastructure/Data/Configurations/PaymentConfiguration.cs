@@ -12,6 +12,7 @@ public sealed class PaymentConfiguration : IEntityTypeConfiguration<Payment>
         builder.Property(p => p.Id).ValueGeneratedNever();
         builder.Property(p => p.Amount).HasPrecision(12, 2);
         builder.Property(p => p.Method).HasMaxLength(32).IsRequired();
+        builder.Property(p => p.RecordedAt).HasDefaultValueSql("now()"); // P2-WP10 / KI-5 rider
 
         builder.ToTable(t => t.HasCheckConstraint("ck_payments_method",
             "method IN ('cash','card','bank_transfer','cheque','other')"));

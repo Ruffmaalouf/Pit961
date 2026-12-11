@@ -1,4 +1,6 @@
 using GarageOS.Api.Contracts;
+using GarageOS.Application.Abstractions;
+using GarageOS.Application.Common;
 using GarageOS.Application.Customers;
 using GarageOS.Domain.Entities;
 using Microsoft.AspNetCore.Authorization;
@@ -16,7 +18,7 @@ namespace GarageOS.Api.Controllers;
 [ApiController]
 [Route("api/v1/customers")]
 [Authorize(Policy = "GarageTenant")]
-public sealed class CustomersController(CustomerManagementService customerService) : ControllerBase
+public sealed class CustomersController(CustomerManagementService customerService, ICurrentTenant currentTenant) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<CustomerListResponse>> Search(
@@ -37,12 +39,16 @@ public sealed class CustomersController(CustomerManagementService customerServic
             return NotFound();
         }
 
+        var role = currentTenant.Role;
         var vehicles = detail.CustomerVehicles.Select(ToVehicleSummaryDto).ToList();
         var jobsHistory = new CustomerJobsHistorySummaryDto(
             detail.JobsHistory.RecentJobs.Select(j => new CustomerJobHistoryItemDto(
-                j.JobId, j.JobNumber, j.VehiclePlate, j.Status, j.OpenedAt, j.ClosedAt, j.InvoiceTotal)).ToList(),
+                j.JobId, j.JobNumber, j.VehiclePlate, j.Status, j.OpenedAt, j.ClosedAt,
+                MoneyVisibility.PriceOrNull(role, j.InvoiceTotal))).ToList(),
             detail.JobsHistory.TotalJobCount, detail.JobsHistory.MoreAvailable);
-        var balance = new CustomerBalanceSummaryDto(
+        // The single redaction point for customer money: a mechanic gets no balance summary and no
+        // per-job invoice totals (see MoneyVisibility).
+        var balance = !MoneyVisibility.CanSeePrices(role) ? null : new CustomerBalanceSummaryDto(
             detail.BalanceSummary.TotalInvoiced, detail.BalanceSummary.TotalPaid,
             detail.BalanceSummary.OutstandingBalance, detail.BalanceSummary.Currency);
 

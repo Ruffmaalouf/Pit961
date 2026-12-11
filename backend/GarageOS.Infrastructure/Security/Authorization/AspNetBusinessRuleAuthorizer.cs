@@ -15,22 +15,22 @@ public sealed class AspNetBusinessRuleAuthorizer(
     IHttpContextAccessor httpContextAccessor) : IBusinessRuleAuthorizer
 {
     public async Task<BusinessRuleAuthorizationOutcome> AuthorizeDiscountAsync(
-        Guid resourceGarageId, decimal discountPercent, CancellationToken ct = default)
+        Guid resourceGarageId, decimal discountPercent, decimal managerCapPercent, CancellationToken ct = default)
     {
         var user = httpContextAccessor.HttpContext?.User
             ?? throw new TenantContextUnavailableException();
         var result = await authorizationService.AuthorizeAsync(
-            user, new DiscountAuthorizationResource(resourceGarageId, discountPercent), "DiscountLimit");
+            user, new DiscountAuthorizationResource(resourceGarageId, discountPercent, managerCapPercent), "DiscountLimit");
         return ToOutcome(result);
     }
 
     public async Task<BusinessRuleAuthorizationOutcome> AuthorizeEstimateApprovalThresholdAsync(
-        Guid resourceGarageId, decimal subtotal, CancellationToken ct = default)
+        Guid resourceGarageId, decimal subtotal, decimal approvalThreshold, CancellationToken ct = default)
     {
         var user = httpContextAccessor.HttpContext?.User
             ?? throw new TenantContextUnavailableException();
         var result = await authorizationService.AuthorizeAsync(
-            user, new EstimateApprovalAuthorizationResource(resourceGarageId, subtotal), "EstimateApprovalThreshold");
+            user, new EstimateApprovalAuthorizationResource(resourceGarageId, subtotal, approvalThreshold), "EstimateApprovalThreshold");
         return ToOutcome(result);
     }
 

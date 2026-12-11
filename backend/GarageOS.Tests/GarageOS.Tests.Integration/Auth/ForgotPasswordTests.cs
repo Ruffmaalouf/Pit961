@@ -50,11 +50,12 @@ public class ForgotPasswordTests(IntegrationTestFixture fixture)
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
 
-        // Give the background consumer a fair chance to (not) act -- it enqueues, looks
-        // the email up, finds nothing, and returns without ever calling IEmailService.
-        var sent = await fixture.CapturedEmails.WaitForSendAsync(TimeSpan.FromMilliseconds(500));
-        Assert.False(sent);
+        // Deterministic: wait until the background consumer has fully processed the queued request
+        // (it looks the email up, finds nothing and returns without calling IEmailService), THEN
+        // assert nothing was sent -- no fixed sleep that a slow machine could outrun.
+        await fixture.PasswordResetQueue.WaitForDrainAsync();
         Assert.Null(fixture.CapturedEmails.LastResetLink);
+        Assert.Null(fixture.CapturedEmails.LastToEmail);
     }
 
     [Fact]
@@ -89,7 +90,8 @@ public class ForgotPasswordTests(IntegrationTestFixture fixture)
         var response = await client.PostAsJsonAsync("/api/v1/auth/forgot-password", new ForgotPasswordRequest(user.Email));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        var sent = await fixture.CapturedEmails.WaitForSendAsync(TimeSpan.FromMilliseconds(500));
-        Assert.False(sent);
+        await fixture.PasswordResetQueue.WaitForDrainAsync(); // consumer finished the (inactive-user) request
+        Assert.Null(fixture.CapturedEmails.LastResetLink);
+        Assert.Null(fixture.CapturedEmails.LastToEmail);
     }
 }

@@ -1,5 +1,6 @@
 using GarageOS.Application.Abstractions;
 using GarageOS.Application.Common;
+using GarageOS.Application.Jobs;
 using GarageOS.Domain.Common;
 using GarageOS.Domain.Entities;
 
@@ -18,12 +19,12 @@ public sealed record UpdateJobPartFields(
     string Name, string? PartNumber, decimal Quantity, decimal UnitCost, decimal UnitPrice);
 
 /// <summary>
-/// QA-remediation (BLOCKER B1): <c>JobNotApproved</c> is returned whenever the parent Job's
-/// current status (read via <c>IJobQueryRepository</c>, never <c>Estimate.Status</c>) is not
-/// a member of <see cref="JobStatuses.ActivatedForWorkItems"/> -- see RepairTaskService's
-/// identically-named outcome/rationale, mirrored here exactly.
+/// QA-remediation (BLOCKER B1): <c>JobNotApproved</c> is returned whenever the parent Job has
+/// not cleared the approval gate (or was abandoned / is missing); fix round (QA finding M3):
+/// <c>JobInvoiced</c> when the parent Job is invoiced/closed -- see RepairTaskService's
+/// identically-named outcomes/rationale, mirrored here exactly.
 /// </summary>
-public enum JobPartMutationOutcome { Ok, JobNotFound, JobNotApproved, NotFound, Conflict, InvalidFields, MissingReturnReason }
+public enum JobPartMutationOutcome { Ok, JobNotFound, JobNotApproved, NotFound, Conflict, InvalidFields, MissingReturnReason, JobInvoiced }
 
 public sealed class JobPartMutationResult
 {
@@ -44,6 +45,7 @@ public sealed class JobPartMutationResult
     public static JobPartMutationResult NotFound() => new(JobPartMutationOutcome.NotFound, null);
     public static JobPartMutationResult Conflict() => new(JobPartMutationOutcome.Conflict, null);
     public static JobPartMutationResult InvalidFields(string reason) => new(JobPartMutationOutcome.InvalidFields, null, reason);
+    public static JobPartMutationResult JobInvoiced() => new(JobPartMutationOutcome.JobInvoiced, null);
     public static JobPartMutationResult MissingReturnReason() => new(
         JobPartMutationOutcome.MissingReturnReason, null,
         "A ReturnReason is required to transition a part to \"returned\".");
@@ -70,35 +72,43 @@ public sealed class JobPartMutationResult
 ///    not one shared role list, mirroring how RepairTaskService already keeps its own
 ///    Create/UpdateFields roles (Manager/Owner) and Mechanic's own-task transition scoping
 ///    conceptually separate.
-///  - Ordinary status transitions (needed through issue-flagging and installation): Mechanic,
-///    Manager, or Owner -- JobPart carries no per-part "assigned mechanic" the way RepairTask
-///    does, so there is no ownership scoping to check; any Mechanic in the garage may work a
-///    part through its ordinary lifecycle even though a Mechanic may not create or edit one.
-///  - The "returned" branch (installed/arrived -> returned) and resolving an issue state
-///    back to searching/ordered: Manager or Owner ONLY -- both are explicitly called out as
-///    elevated/approved actions in the P2-WP5 brief (a Mechanic can flag a wrong/damaged
-///    part, but only a Manager/Owner decides to send it back or how to re-procure it).
+///  - Status transitions: final decisions contract D10, per action -- see RolesFor for the
+///    exact mapping (procurement: owner/manager/advisor; install: owner/manager/mechanic;
+///    issue flag: owner/manager/advisor/mechanic; return and issue resolution: owner/manager).
+///    A Mechanic may act only on parts of a job assigned to them (D3, JobAccessScope -- 404
+///    otherwise).
 ///  - Accountant: read-only for JobPart in every role set below (add/edit and transitions
 ///    alike).
-///  - View (GetByIdAsync/ListByJobIdAsync): unrestricted for any authenticated tenant role.
+///  - View (GetByIdAsync/ListByJobIdAsync): any authenticated tenant role, except that a
+///    Mechanic only sees the parts of jobs assigned to them (D3).
 /// </summary>
 public sealed class JobPartService(
     IJobPartMutationRepository jobParts,
     IJobQueryRepository jobsRead,
-    ICurrentTenant currentTenant)
+    ICurrentTenant currentTenant,
+    JobAccessScope accessScope)
 {
     /// <summary>QA-remediation (CRITICAL C1): the Create/UpdateFields ("add/edit") role set --
     /// Advisor/Manager/Owner, matching the approved permission matrix. Deliberately a
-    /// DIFFERENT set from <see cref="TransitionRoles"/> below (which governs the ordinary
-    /// status-transition workflow and still includes Mechanic) -- do not merge these two
-    /// sets back into one "MutateRoles" without re-checking both call sites against the
-    /// approved matrix.</summary>
+    /// DIFFERENT concern from the D10 transition role sets below -- do not merge them into one
+    /// "MutateRoles" without re-checking every call site against the approved matrix.</summary>
     private static readonly HashSet<string> CreateEditRoles = new(StringComparer.Ordinal) { "advisor", "manager", "owner" };
 
-    /// <summary>The "ordinary transition" role set used only by <see cref="AuthorizeTransition"/>
-    /// -- Mechanic/Manager/Owner. Distinct from <see cref="CreateEditRoles"/>; see that
-    /// field's doc comment.</summary>
-    private static readonly HashSet<string> TransitionRoles = new(StringComparer.Ordinal) { "mechanic", "manager", "owner" };
+    // Final decisions contract D10 -- per-action transition role sets (see RolesFor for the
+    // exact mapping onto transition names). A mechanic's actions additionally require the
+    // part's job to be assigned to them (JobAccessScope, checked before any of these).
+    /// <summary>D10 "Part status needed -> searching -> ordered -> arrived": owner, manager,
+    /// advisor (mechanic removed).</summary>
+    private static readonly HashSet<string> ProcurementRoles = new(StringComparer.Ordinal) { "advisor", "manager", "owner" };
+
+    /// <summary>D10 "Mark part installed": owner, manager, mechanic (advisor not allowed).</summary>
+    private static readonly HashSet<string> InstallRoles = new(StringComparer.Ordinal) { "mechanic", "manager", "owner" };
+
+    /// <summary>D10 "Flag part issue (wrong/damaged)": owner, manager, advisor, mechanic.</summary>
+    private static readonly HashSet<string> IssueFlagRoles = new(StringComparer.Ordinal) { "advisor", "mechanic", "manager", "owner" };
+
+    /// <summary>D10 "Return, cancel or delete a part": owner, manager. Also (unchanged) the
+    /// resolution of an issue state back to searching/ordered.</summary>
     private static readonly HashSet<string> ManageRoles = new(StringComparer.Ordinal) { "manager", "owner" };
 
     /// <summary>Matches ck_job_parts_status exactly (JobPartConfiguration.cs):
@@ -120,18 +130,64 @@ public sealed class JobPartService(
             [JobPartStatuses.IssueDamaged] = Set(JobPartStatuses.Searching, JobPartStatuses.Ordered),
         };
 
-    /// <summary>Manager/Owner-only transitions -- the "approved returned branch" and
-    /// resolving an issue state back to searching/ordered (both explicitly called out in
-    /// the P2-WP5 brief as requiring elevated authorization).</summary>
-    private static readonly HashSet<(string From, string To)> ManageOnlyTransitions = new()
+    /// <summary>
+    /// D10: the role set for one legal transition (AllowedTransitions has already validated
+    /// the pair). Exact mapping:
+    ///  - needed -> searching, needed -> ordered, searching -> ordered, ordered -> arrived:
+    ///    owner, manager, advisor;
+    ///  - arrived -> installed: owner, manager, mechanic (assigned job);
+    ///  - ordered|arrived -> issue_wrong_part|issue_damaged: owner, manager, advisor, mechanic
+    ///    (assigned job);
+    ///  - arrived|installed -> returned: owner, manager;
+    ///  - issue_wrong_part|issue_damaged -> searching|ordered (issue resolution): owner,
+    ///    manager (unchanged -- the contract is silent on it).
+    /// There is no part cancel or delete transition/endpoint in Phase 2, so the contract's
+    /// "cancel or delete" maps to nothing.
+    /// </summary>
+    private static IReadOnlySet<string> RolesFor(string fromStatus, string toStatus)
     {
-        (JobPartStatuses.Arrived, JobPartStatuses.Returned),
-        (JobPartStatuses.Installed, JobPartStatuses.Returned),
-        (JobPartStatuses.IssueWrongPart, JobPartStatuses.Searching),
-        (JobPartStatuses.IssueWrongPart, JobPartStatuses.Ordered),
-        (JobPartStatuses.IssueDamaged, JobPartStatuses.Searching),
-        (JobPartStatuses.IssueDamaged, JobPartStatuses.Ordered),
-    };
+        if (fromStatus is JobPartStatuses.IssueWrongPart or JobPartStatuses.IssueDamaged)
+        {
+            return ManageRoles;
+        }
+
+        return toStatus switch
+        {
+            JobPartStatuses.Searching or JobPartStatuses.Ordered or JobPartStatuses.Arrived => ProcurementRoles,
+            JobPartStatuses.Installed => InstallRoles,
+            JobPartStatuses.IssueWrongPart or JobPartStatuses.IssueDamaged => IssueFlagRoles,
+            JobPartStatuses.Returned => ManageRoles,
+            _ => new HashSet<string>(StringComparer.Ordinal), // unreachable after AllowedTransitions
+        };
+    }
+
+    /// <summary>Fix round: the values JobPart.SuppliedBy may take. There is no DB CHECK on
+    /// job_parts.supplied_by and no configuration for it; the design documents
+    /// (07_edge_cases.md, 11_engineering_handoff.md default 'garage') and the frontend's
+    /// JOB_PART_SUPPLIED_BY name exactly these two.</summary>
+    public static readonly IReadOnlySet<string> AllowedSuppliedBy =
+        new HashSet<string>(StringComparer.Ordinal) { "garage", "customer" };
+
+    public const string SuppliedByInvalidMessage = "Supplied by must be one of: garage, customer.";
+
+    /// <summary>Job-state gate shared by every part write. <paramref name="allowBilled"/> is
+    /// true only for the "-> returned" transition, which stays possible after invoicing.</summary>
+    private static JobPartMutationResult? JobGate(Job? job, bool allowBilled = false)
+    {
+        if (job is not null && JobStatuses.WorkItemsBilled.Contains(job.Status))
+        {
+            return allowBilled ? null : JobPartMutationResult.JobInvoiced();
+        }
+        return job is null || !JobStatuses.WorkItemsEditable.Contains(job.Status)
+            ? JobPartMutationResult.JobNotApproved()
+            : null;
+    }
+
+    private static void ValidateText(string? name, string? partNumber)
+    {
+        RequestValidation.MaxLength(name, TextLimits.MaxNameLength, "Part name");
+        RequestValidation.MaxLength(partNumber, TextLimits.MaxPartNumberLength, "Part number");
+    }
 
     public async Task<JobPartMutationResult> CreateAsync(CreateJobPartFields fields, CancellationToken ct = default)
     {
@@ -143,13 +199,19 @@ public sealed class JobPartService(
 
         TenantGuard.EnsureOwned(job.GarageId, currentTenant);
 
+        // D3: a job not assigned to a calling mechanic does not exist for them.
+        if (!await accessScope.CanAccessJobAsync(job.Id, ct))
+        {
+            return JobPartMutationResult.JobNotFound();
+        }
+
         // QA-remediation (BLOCKER B1): activation gate -- a JobPart may only be created once
         // the parent Job has cleared the approval gate (see JobStatuses.ActivatedForWorkItems'
         // doc comment for the full membership rationale). Checked before the role check, same
         // ordering rationale as RepairTaskService.CreateAsync.
-        if (!JobStatuses.ActivatedForWorkItems.Contains(job.Status))
+        if (JobGate(job) is { } gated)
         {
-            return JobPartMutationResult.JobNotApproved();
+            return gated;
         }
 
         if (!CreateEditRoles.Contains(currentTenant.Role))
@@ -157,11 +219,27 @@ public sealed class JobPartService(
             throw new RolePermissionException("JobPart.Create");
         }
 
-        var fieldsError = ValidateFields(fields.Quantity, fields.UnitCost, fields.UnitPrice);
+        ValidateText(fields.Name, fields.PartNumber);
+        RequestValidation.MaxLength(fields.SupplierNameSnapshot, TextLimits.MaxSupplierNameLength, "Supplier name");
+        if (fields.SuppliedBy is null || !AllowedSuppliedBy.Contains(fields.SuppliedBy))
+        {
+            throw new RequestValidationException(SuppliedByInvalidMessage);
+        }
+
+        // An advisor may not see or set supplier cost (MoneyVisibility): any supplied cost is ignored
+        // and 0 is stored, so the redacted UI can never write a bogus figure.
+        if (!MoneyVisibility.CanSeeCost(currentTenant.Role))
+        {
+            fields = fields with { UnitCost = 0m };
+        }
+
+        var fieldsError = ValidateFields(fields.Name, fields.Quantity, fields.UnitCost, fields.UnitPrice);
         if (fieldsError is not null)
         {
             return JobPartMutationResult.InvalidFields(fieldsError);
         }
+
+        ValidateDecimals(fields.Quantity, fields.UnitCost, fields.UnitPrice, MoneyVisibility.CanSeeCost(currentTenant.Role));
 
         var jobPart = new JobPart
         {
@@ -193,16 +271,45 @@ public sealed class JobPartService(
 
         TenantGuard.EnsureOwned(existing.GarageId, currentTenant);
 
+        // D3: a part on a job not assigned to a calling mechanic does not exist for them.
+        if (!await accessScope.CanAccessJobAsync(existing.JobId, ct))
+        {
+            return JobPartMutationResult.NotFound();
+        }
+
+        // Fix round: the role check runs BEFORE the job-state gate -- it depends only on the
+        // caller, so a mechanic/accountant gets 403 whatever the job's status (previously a
+        // mechanic editing a part on an unapproved job saw the 409 instead).
         if (!CreateEditRoles.Contains(currentTenant.Role))
         {
             throw new RolePermissionException("JobPart.UpdateFields");
         }
 
-        var fieldsError = ValidateFields(fields.Quantity, fields.UnitCost, fields.UnitPrice);
+        // Same job-state gate (and same outcome/status codes) CreateAsync and
+        // TransitionStatusAsync apply -- a part under a job that has not cleared approval,
+        // was abandoned, or has been invoiced must not be editable either.
+        var job = await jobsRead.FindByIdAsync(existing.JobId, ct);
+        if (JobGate(job) is { } gated)
+        {
+            return gated;
+        }
+
+        ValidateText(fields.Name, fields.PartNumber);
+
+        // An advisor cannot see supplier cost, so whatever cost they send is ignored and the stored
+        // cost is preserved (redaction must never cause data loss).
+        if (!MoneyVisibility.CanSeeCost(currentTenant.Role))
+        {
+            fields = fields with { UnitCost = existing.UnitCost };
+        }
+
+        var fieldsError = ValidateFields(fields.Name, fields.Quantity, fields.UnitCost, fields.UnitPrice);
         if (fieldsError is not null)
         {
             return JobPartMutationResult.InvalidFields(fieldsError);
         }
+
+        ValidateDecimals(fields.Quantity, fields.UnitCost, fields.UnitPrice, MoneyVisibility.CanSeeCost(currentTenant.Role));
 
         try
         {
@@ -231,13 +338,25 @@ public sealed class JobPartService(
 
         TenantGuard.EnsureOwned(existing.GarageId, currentTenant); // defense-in-depth
 
+        // D3: a part on a job not assigned to a calling mechanic does not exist for them (404),
+        // so a mechanic's install / issue-flag actions are limited to their assigned jobs.
+        if (!await accessScope.CanAccessJobAsync(existing.JobId, ct))
+        {
+            return JobPartMutationResult.NotFound();
+        }
+
         // QA-remediation (BLOCKER B1): re-read the parent Job's current status (never
         // Estimate.Status) on every transition, not only at create time.
+        // Fix round (QA finding M3): on an invoiced/closed job only "-> returned" stays
+        // possible (it is still validated and Manager/Owner-gated below).
         var job = await jobsRead.FindByIdAsync(existing.JobId, ct);
-        if (job is null || !JobStatuses.ActivatedForWorkItems.Contains(job.Status))
+        if (JobGate(job, allowBilled: targetStatus == JobPartStatuses.Returned) is { } gated)
         {
-            return JobPartMutationResult.JobNotApproved();
+            return gated;
         }
+
+        RequestValidation.MaxLength(returnReason, TextLimits.MaxNotesLength, "Return reason");
+        RequestValidation.MaxLength(issueNote, TextLimits.MaxNotesLength, "Issue note");
 
         if (!AllowedTransitions.TryGetValue(existing.Status, out var allowedTargets)
             || !allowedTargets.Contains(targetStatus))
@@ -266,31 +385,34 @@ public sealed class JobPartService(
         }
     }
 
-    /// <summary>Server-authoritative permission check for a status transition. Manager/Owner
-    /// may perform any legal transition. Mechanic/Manager/Owner may perform the "ordinary"
-    /// procurement/installation/issue-flagging transitions. Only Manager/Owner may perform
-    /// the elevated ManageOnlyTransitions set (returned, issue resolution). Advisor/
-    /// Accountant are never authorized to transition a part at all.</summary>
+    /// <summary>Server-authoritative permission check for a status transition, per the D10
+    /// table in <see cref="RolesFor"/>. Accountant is never authorized (view-only, D9).</summary>
     private void AuthorizeTransition(string fromStatus, string toStatus)
     {
-        if (ManageRoles.Contains(currentTenant.Role))
-        {
-            return;
-        }
-
-        if (ManageOnlyTransitions.Contains((fromStatus, toStatus)))
-        {
-            throw new RolePermissionException($"JobPart.Transition:{fromStatus}->{toStatus}");
-        }
-
-        if (!TransitionRoles.Contains(currentTenant.Role))
+        if (!RolesFor(fromStatus, toStatus).Contains(currentTenant.Role))
         {
             throw new RolePermissionException($"JobPart.Transition:{fromStatus}->{toStatus}");
         }
     }
 
-    private static string? ValidateFields(decimal quantity, decimal unitCost, decimal unitPrice)
+    /// <summary>R2: 400 (ProblemDetails title) for money with more than 2 decimals or a
+    /// quantity with more than 3. Cost is only checked when the caller may set it.</summary>
+    private static void ValidateDecimals(decimal quantity, decimal unitCost, decimal unitPrice, bool checkCost)
     {
+        RequestValidation.MaxDecimals(quantity, RequestValidation.QuantityDecimals, RequestValidation.QuantityTooManyDecimals);
+        if (checkCost)
+        {
+            RequestValidation.MaxDecimals(unitCost, RequestValidation.MoneyDecimals, RequestValidation.UnitCostTooManyDecimals);
+        }
+        RequestValidation.MaxDecimals(unitPrice, RequestValidation.MoneyDecimals, RequestValidation.UnitPriceTooManyDecimals);
+    }
+
+    private static string? ValidateFields(string name, decimal quantity, decimal unitCost, decimal unitPrice)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return "Name is required.";
+        }
         if (quantity <= 0)
         {
             return "Quantity must be greater than zero.";
@@ -303,14 +425,26 @@ public sealed class JobPartService(
         {
             return "UnitPrice must not be negative.";
         }
+        // numeric(12,3) / numeric(12,2) column precision -- anything larger is a DB overflow (500).
+        if (quantity > RequestValidation.MaxQuantity || unitCost > RequestValidation.MaxMoney
+            || unitPrice > RequestValidation.MaxMoney)
+        {
+            return "Quantity, UnitCost or UnitPrice is too large.";
+        }
         return null;
     }
 
-    public Task<JobPart?> GetByIdAsync(Guid jobPartId, CancellationToken ct = default) =>
-        jobParts.FindByIdAsync(jobPartId, ct);
+    /// <summary>D3: null (404) when the part's job is not assigned to a calling mechanic.</summary>
+    public async Task<JobPart?> GetByIdAsync(Guid jobPartId, CancellationToken ct = default)
+    {
+        var part = await jobParts.FindByIdAsync(jobPartId, ct);
+        return part is null || !await accessScope.CanAccessJobAsync(part.JobId, ct) ? null : part;
+    }
 
-    public Task<IReadOnlyList<JobPart>> ListByJobIdAsync(Guid jobId, CancellationToken ct = default) =>
-        jobParts.ListByJobIdAsync(jobId, ct);
+    /// <summary>D3: null (404) when the job is not assigned to a calling mechanic. Other roles
+    /// keep the existing behaviour (an unknown / cross-tenant job yields an empty list).</summary>
+    public async Task<IReadOnlyList<JobPart>?> ListByJobIdAsync(Guid jobId, CancellationToken ct = default) =>
+        await accessScope.CanAccessJobAsync(jobId, ct) ? await jobParts.ListByJobIdAsync(jobId, ct) : null;
 
     private static HashSet<string> Set(params string[] values) => new(values, StringComparer.Ordinal);
 }

@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using GarageOS.Domain.Common;
 using GarageOS.Domain.Entities;
 using GarageOS.Infrastructure.Data;
@@ -76,6 +77,17 @@ public static class ResourceSeedHelpers
         db.Jobs.Add(job);
         await db.SaveChangesAsync();
         return job;
+    }
+
+    /// <summary>D3: sets <paramref name="mechanicId"/> as the job's primary (or secondary)
+    /// mechanic, so that mechanic's scoped reads/actions on the job are allowed.</summary>
+    public static async Task AssignMechanicAsync(
+        IntegrationTestFixture fixture, Guid garageId, Guid jobId, Guid mechanicId, bool secondary = false)
+    {
+        await using var db = fixture.CreateAppDbContext(new FakeCurrentTenant { GarageId = garageId });
+        var job = await db.Jobs.SingleAsync(j => j.Id == jobId);
+        if (secondary) job.SecondaryMechanicId = mechanicId; else job.PrimaryMechanicId = mechanicId;
+        await db.SaveChangesAsync();
     }
 
     public static async Task<Estimate> SeedEstimateAsync(IntegrationTestFixture fixture, Guid garageId, Guid jobId)

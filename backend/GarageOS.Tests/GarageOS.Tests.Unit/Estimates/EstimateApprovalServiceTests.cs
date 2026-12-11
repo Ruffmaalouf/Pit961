@@ -28,15 +28,17 @@ public class EstimateApprovalServiceTests
         // repository write not happening (which would still pass even if the ordering
         // were reversed, as long as the authorizer itself didn't throw).
         public bool ApprovalAuthorizeCalled { get; private set; }
+        public decimal? LastApprovalThreshold { get; private set; }
 
         public Task<BusinessRuleAuthorizationOutcome> AuthorizeDiscountAsync(
-            Guid resourceGarageId, decimal discountPercent, CancellationToken ct = default) =>
+            Guid resourceGarageId, decimal discountPercent, decimal managerCapPercent, CancellationToken ct = default) =>
             throw new InvalidOperationException("Not used by EstimateApprovalService.");
 
         public Task<BusinessRuleAuthorizationOutcome> AuthorizeEstimateApprovalThresholdAsync(
-            Guid resourceGarageId, decimal subtotal, CancellationToken ct = default)
+            Guid resourceGarageId, decimal subtotal, decimal approvalThreshold, CancellationToken ct = default)
         {
             ApprovalAuthorizeCalled = true;
+            LastApprovalThreshold = approvalThreshold;
             return Task.FromResult(ApprovalOutcome);
         }
     }
@@ -60,10 +62,14 @@ public class EstimateApprovalServiceTests
         public Task<Estimate> InsertAsync(Estimate estimate, IReadOnlyList<EstimateItem> items, CancellationToken ct = default) =>
             throw new InvalidOperationException("Not used by EstimateApprovalService.");
 
-        public Task UpdateDiscountAsync(Guid estimateId, decimal discountAmount, decimal total, CancellationToken ct = default) =>
+        public Task UpdateDiscountAsync(Guid estimateId, decimal expectedSubtotal, decimal discountPercent, decimal discountAmount, decimal total, CancellationToken ct = default) =>
             throw new InvalidOperationException("Not used by EstimateApprovalService.");
 
-        public Task UpdateApprovalRoutingStatusAsync(Guid estimateId, string status, CancellationToken ct = default)
+        public string? LastExpectedStatus { get; private set; }
+        public EstimateFigures? LastExpectedFigures { get; private set; }
+
+        public Task UpdateApprovalRoutingStatusAsync(
+            Guid estimateId, string expectedStatus, EstimateFigures? expectedFigures, string status, CancellationToken ct = default)
         {
             if (ThrowConflictOnUpdateStatus)
             {
@@ -71,18 +77,20 @@ public class EstimateApprovalServiceTests
             }
             UpdateStatusCalled = true;
             LastStatus = status;
+            LastExpectedStatus = expectedStatus;
+            LastExpectedFigures = expectedFigures;
             return Task.CompletedTask;
         }
 
-        public Task<Estimate> ReplaceItemsAsync(Guid estimateId, IReadOnlyList<EstimateItem> items, CancellationToken ct = default) =>
+        public Task<Estimate> ReplaceItemsAsync(Guid estimateId, IReadOnlyList<EstimateItem> items, bool preserveStoredCost, CancellationToken ct = default) =>
             throw new InvalidOperationException("Not used by EstimateApprovalService.");
 
         public Task<Estimate> RecordCustomerApprovalAsync(
-            Guid estimateId, string status, string approvalMethod, string? approvedByName, CancellationToken ct = default) =>
+            Guid estimateId, string status, string approvalMethod, string? approvedByName, IReadOnlySet<Guid>? approvedItemIds, CancellationToken ct = default) =>
             throw new InvalidOperationException("Not used by EstimateApprovalService.");
 
         public Task<Estimate> CreateRevisionAsync(
-            Guid parentEstimateId, IReadOnlyList<EstimateItem> carriedItems, CancellationToken ct = default) =>
+            Guid parentEstimateId, Guid createdBy, CancellationToken ct = default) =>
             throw new InvalidOperationException("Not used by EstimateApprovalService.");
     }
 
@@ -101,7 +109,7 @@ public class EstimateApprovalServiceTests
         var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
         var authorizer = new FakeBusinessRuleAuthorizer { ApprovalOutcome = BusinessRuleAuthorizationOutcome.Success };
         var currentTenant = new FakeCurrentTenant { GarageId = garageId };
-        var sut = new EstimateApprovalService(repository, authorizer, currentTenant);
+        var sut = new EstimateApprovalService(repository, authorizer, currentTenant, new FakeGarageProfileQueryRepository());
 
         var result = await sut.RouteStatusAsync(estimate.Id, "sent");
 
@@ -109,6 +117,40 @@ public class EstimateApprovalServiceTests
         Assert.Equal("sent", result.FinalStatus);
         Assert.False(result.RequiresOwnerApproval);
         Assert.Equal("sent", repository.LastStatus);
+    }
+
+    [Fact]
+    public async Task Submit_PassesTheDraftStatusAndTheFiguresTheRoutingDecisionUsed_ToTheRepository()
+    {
+        // Security re-verification: the repository re-checks these on its tracked re-read.
+        var garageId = Guid.NewGuid();
+        var estimate = MakeEstimate(garageId, subtotal: 400m);
+        estimate.DiscountAmount = 40m;
+        estimate.Total = 360m;
+        var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
+        var authorizer = new FakeBusinessRuleAuthorizer { ApprovalOutcome = BusinessRuleAuthorizationOutcome.Success };
+        var sut = new EstimateApprovalService(repository, authorizer, new FakeCurrentTenant { GarageId = garageId }, new FakeGarageProfileQueryRepository());
+
+        await sut.RouteStatusAsync(estimate.Id, "sent");
+
+        Assert.Equal("draft", repository.LastExpectedStatus);
+        Assert.Equal(new EstimateFigures(400m, 40m, 360m), repository.LastExpectedFigures);
+    }
+
+    [Fact]
+    public async Task OwnerClear_PassesPendingOwnerApprovalAsTheExpectedStatus()
+    {
+        var garageId = Guid.NewGuid();
+        var estimate = MakeEstimate(garageId, subtotal: 900m, status: "pending_owner_approval");
+        var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
+        var sut = new EstimateApprovalService(
+            repository, new FakeBusinessRuleAuthorizer(), new FakeCurrentTenant { GarageId = garageId, Role = "owner" }, new FakeGarageProfileQueryRepository());
+
+        var result = await sut.ClearOwnerApprovalAsync(estimate.Id);
+
+        Assert.True(result.Success);
+        Assert.Equal("pending_owner_approval", repository.LastExpectedStatus);
+        Assert.Null(repository.LastExpectedFigures);
     }
 
     [Fact]
@@ -122,7 +164,7 @@ public class EstimateApprovalServiceTests
             ApprovalOutcome = BusinessRuleAuthorizationOutcome.Denied("requires_owner_approval"),
         };
         var currentTenant = new FakeCurrentTenant { GarageId = garageId };
-        var sut = new EstimateApprovalService(repository, authorizer, currentTenant);
+        var sut = new EstimateApprovalService(repository, authorizer, currentTenant, new FakeGarageProfileQueryRepository());
 
         var result = await sut.RouteStatusAsync(estimate.Id, "sent");
 
@@ -140,7 +182,7 @@ public class EstimateApprovalServiceTests
         var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
         var authorizer = new FakeBusinessRuleAuthorizer();
         var currentTenant = new FakeCurrentTenant { GarageId = Guid.NewGuid() };
-        var sut = new EstimateApprovalService(repository, authorizer, currentTenant);
+        var sut = new EstimateApprovalService(repository, authorizer, currentTenant, new FakeGarageProfileQueryRepository());
 
         await Assert.ThrowsAsync<GarageOS.Application.Common.TenantOwnershipException>(
             () => sut.RouteStatusAsync(estimate.Id, "sent"));
@@ -157,7 +199,7 @@ public class EstimateApprovalServiceTests
         var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
         var authorizer = new FakeBusinessRuleAuthorizer();
         var currentTenant = new FakeCurrentTenant { GarageId = garageId };
-        var sut = new EstimateApprovalService(repository, authorizer, currentTenant);
+        var sut = new EstimateApprovalService(repository, authorizer, currentTenant, new FakeGarageProfileQueryRepository());
 
         var result = await sut.RouteStatusAsync(estimate.Id, "sent");
 
@@ -178,7 +220,7 @@ public class EstimateApprovalServiceTests
         };
         var authorizer = new FakeBusinessRuleAuthorizer { ApprovalOutcome = BusinessRuleAuthorizationOutcome.Success };
         var currentTenant = new FakeCurrentTenant { GarageId = garageId };
-        var sut = new EstimateApprovalService(repository, authorizer, currentTenant);
+        var sut = new EstimateApprovalService(repository, authorizer, currentTenant, new FakeGarageProfileQueryRepository());
 
         var result = await sut.RouteStatusAsync(estimate.Id, "sent");
 
@@ -196,7 +238,7 @@ public class EstimateApprovalServiceTests
         var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
         var authorizer = new FakeBusinessRuleAuthorizer();
         var currentTenant = new FakeCurrentTenant { GarageId = garageId, Role = "owner" };
-        var sut = new EstimateApprovalService(repository, authorizer, currentTenant);
+        var sut = new EstimateApprovalService(repository, authorizer, currentTenant, new FakeGarageProfileQueryRepository());
 
         var result = await sut.ClearOwnerApprovalAsync(estimate.Id);
 
@@ -217,7 +259,7 @@ public class EstimateApprovalServiceTests
         var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
         var authorizer = new FakeBusinessRuleAuthorizer();
         var currentTenant = new FakeCurrentTenant { GarageId = garageId, Role = "manager" };
-        var sut = new EstimateApprovalService(repository, authorizer, currentTenant);
+        var sut = new EstimateApprovalService(repository, authorizer, currentTenant, new FakeGarageProfileQueryRepository());
 
         await Assert.ThrowsAsync<GarageOS.Application.Common.RolePermissionException>(
             () => sut.ClearOwnerApprovalAsync(estimate.Id));
@@ -233,7 +275,7 @@ public class EstimateApprovalServiceTests
         var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
         var authorizer = new FakeBusinessRuleAuthorizer();
         var currentTenant = new FakeCurrentTenant { GarageId = garageId, Role = "owner" };
-        var sut = new EstimateApprovalService(repository, authorizer, currentTenant);
+        var sut = new EstimateApprovalService(repository, authorizer, currentTenant, new FakeGarageProfileQueryRepository());
 
         var result = await sut.ClearOwnerApprovalAsync(estimate.Id);
 
@@ -249,11 +291,63 @@ public class EstimateApprovalServiceTests
         var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
         var authorizer = new FakeBusinessRuleAuthorizer();
         var currentTenant = new FakeCurrentTenant { GarageId = garageId, Role = "owner" };
-        var sut = new EstimateApprovalService(repository, authorizer, currentTenant);
+        var sut = new EstimateApprovalService(repository, authorizer, currentTenant, new FakeGarageProfileQueryRepository());
 
         var result = await sut.ClearOwnerApprovalAsync(estimate.Id);
 
         Assert.False(result.Success);
         Assert.False(repository.UpdateStatusCalled);
+    }
+
+    // ---- R4: the role is checked before the state ------------------------------------
+
+    [Theory]
+    [InlineData("manager", "sent")]
+    [InlineData("advisor", "superseded")]
+    [InlineData("accountant", "draft")]
+    public async Task ClearOwnerApproval_NonOwner_Gets403_EvenWhenTheEstimateIsNotPending(string role, string status)
+    {
+        var garageId = Guid.NewGuid();
+        var estimate = MakeEstimate(garageId, subtotal: 100m, status: status);
+        var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
+        var currentTenant = new FakeCurrentTenant { GarageId = garageId, Role = role };
+        var sut = new EstimateApprovalService(repository, new FakeBusinessRuleAuthorizer(), currentTenant, new FakeGarageProfileQueryRepository());
+
+        await Assert.ThrowsAsync<GarageOS.Application.Common.RolePermissionException>(
+            () => sut.ClearOwnerApprovalAsync(estimate.Id));
+
+        Assert.False(repository.UpdateStatusCalled);
+    }
+
+    [Fact]
+    public async Task ClearOwnerApproval_NonOwner_Gets403_EvenForAnUnknownEstimate()
+    {
+        var repository = new FakeEstimateMutationRepository { EstimateToReturn = null };
+        var currentTenant = new FakeCurrentTenant { GarageId = Guid.NewGuid(), Role = "manager" };
+        var sut = new EstimateApprovalService(repository, new FakeBusinessRuleAuthorizer(), currentTenant, new FakeGarageProfileQueryRepository());
+
+        await Assert.ThrowsAsync<GarageOS.Application.Common.RolePermissionException>(
+            () => sut.ClearOwnerApprovalAsync(Guid.NewGuid()));
+    }
+
+    // ---- D6: the garage threshold setting is what the policy receives -----------------
+
+    [Fact]
+    public async Task RouteStatus_PassesTheGaragesNonDefaultThreshold_ToTheAuthorizer()
+    {
+        var garageId = Guid.NewGuid();
+        var estimate = MakeEstimate(garageId, subtotal: 300.01m);
+        var repository = new FakeEstimateMutationRepository { EstimateToReturn = estimate };
+        var authorizer = new FakeBusinessRuleAuthorizer
+        {
+            ApprovalOutcome = BusinessRuleAuthorizationOutcome.Denied("requires_owner_approval"),
+        };
+        var settings = new FakeGarageProfileQueryRepository { EstimateApprovalThreshold = 300.00m };
+        var sut = new EstimateApprovalService(repository, authorizer, new FakeCurrentTenant { GarageId = garageId }, settings);
+
+        var result = await sut.RouteStatusAsync(estimate.Id, "sent");
+
+        Assert.Equal(300.00m, authorizer.LastApprovalThreshold);
+        Assert.Equal("pending_owner_approval", result.FinalStatus);
     }
 }

@@ -39,8 +39,26 @@ public sealed class JobTransitionResult
 /// </summary>
 public sealed class JobStatusService(
     IJobMutationRepository jobs,
-    ICurrentTenant currentTenant)
+    IEstimateQueryRepository estimatesRead,
+    IInvoiceQueryRepository invoicesRead,
+    IRepairTaskQueryRepository repairTasksRead,
+    ICurrentTenant currentTenant,
+    JobAccessScope accessScope)
 {
+    /// <summary>Fix round (QA finding M3): 400 title for in_progress -> completed while the
+    /// job still has a pending/in_progress/paused repair task.</summary>
+    public const string OpenTasksBlockCompletionMessage = "Finish or cancel the open repair tasks before completing the job.";
+
+    /// <summary>P2-WP6: 400 title when a client tries the manual completed -> invoiced
+    /// transition -- the only way into "invoiced" is generating the invoice.</summary>
+    public const string InvoiceRequiredMessage = "Create the invoice to mark this job invoiced.";
+
+    /// <summary>400 title when a job is cancelled or deleted without a reason (decision D1).</summary>
+    public const string ReasonRequiredMessage = "A reason is required to cancel or delete a job.";
+
+    /// <summary>P2-WP6: 400 title for invoiced -> closed while the invoice is not settled.</summary>
+    public const string CloseRequiresPaidInvoiceMessage = "The job cannot be closed until its invoice is fully paid.";
+
     private static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> AllowedTransitions =
         new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal)
         {
@@ -60,10 +78,20 @@ public sealed class JobStatusService(
             [JobStatuses.Deleted] = Set(),
         };
 
+    // Final decisions contract D1/D2/D9:
+    //  - dispatch (checked_in -> estimate_pending -> awaiting_approval -> approved): owner,
+    //    manager, advisor (unchanged);
+    //  - work stages (approved -> in_progress, in_progress -> completed): owner, manager, and a
+    //    mechanic ON A JOB ASSIGNED TO THEM (the assignment half is enforced by JobAccessScope
+    //    before the role check; advisor removed);
+    //  - billing (completed -> invoiced, internal-only; invoiced -> closed): owner, manager,
+    //    advisor (accountant removed -- the accountant is view-only);
+    //  - cancel: owner, manager; delete: owner only.
     private static readonly HashSet<string> DispatchRoles = new(StringComparer.Ordinal) { "advisor", "manager", "owner" };
-    private static readonly HashSet<string> FloorRoles = new(StringComparer.Ordinal) { "mechanic", "advisor", "manager", "owner" };
-    private static readonly HashSet<string> BillingRoles = new(StringComparer.Ordinal) { "advisor", "accountant", "manager", "owner" };
-    private static readonly HashSet<string> ManagerRoles = new(StringComparer.Ordinal) { "manager", "owner" };
+    private static readonly HashSet<string> FloorRoles = new(StringComparer.Ordinal) { "mechanic", "manager", "owner" };
+    private static readonly HashSet<string> BillingRoles = new(StringComparer.Ordinal) { "advisor", "manager", "owner" };
+    private static readonly HashSet<string> CancelRoles = new(StringComparer.Ordinal) { "manager", "owner" };
+    private static readonly HashSet<string> DeleteRoles = new(StringComparer.Ordinal) { "owner" };
 
     public async Task<JobTransitionResult> TransitionAsync(
         Guid jobId, string targetStatus, string? reason = null, CancellationToken ct = default)
@@ -76,6 +104,13 @@ public sealed class JobStatusService(
 
         TenantGuard.EnsureOwned(existing.GarageId, currentTenant); // defense-in-depth
 
+        // D3: a mechanic may only act on a job assigned to them; any other job is reported as
+        // not found (never 403), so its existence is not revealed.
+        if (!await accessScope.CanAccessJobAsync(jobId, ct))
+        {
+            return JobTransitionResult.NotFound();
+        }
+
         if (!AllowedTransitions.TryGetValue(existing.Status, out var allowedTargets)
             || !allowedTargets.Contains(targetStatus))
         {
@@ -86,6 +121,56 @@ public sealed class JobStatusService(
         {
             throw new RolePermissionException($"Job.Transition:{existing.Status}->{targetStatus}");
         }
+
+        // Estimate-approval gate (P2-WP4/WP5 data flow): this service is the single arbiter
+        // of the approval signal, so it -- not the controller, not RepairTask/JobPart --
+        // consults Estimate.Status (through a read-only port) before a job may become
+        // approved. Checked AFTER existence/tenant, transition legality and role so none of
+        // those can be probed through this message. A 400, not a 409: the frontend treats a
+        // 409 on a job transition as a concurrency conflict.
+        if (targetStatus == JobStatuses.Approved
+            && !await estimatesRead.HasApprovedActiveEstimateAsync(jobId, ct))
+        {
+            throw new RequestValidationException(
+                "The job cannot be approved until the customer has approved its estimate.");
+        }
+
+        // P2-WP6: "invoiced" is reachable ONLY through invoice generation
+        // (InvoiceService -> MarkInvoicedByInvoiceGenerationAsync below, same transaction as
+        // the invoice insert), never through this public, client-driven entry point. The
+        // edge stays in AllowedTransitions/RolesFor so legality and role are still checked
+        // first (a mechanic still gets 403, a skip-ahead still gets the transition 400).
+        if (existing.Status == JobStatuses.Completed && targetStatus == JobStatuses.Invoiced)
+        {
+            throw new RequestValidationException(InvoiceRequiredMessage);
+        }
+
+        // Fix round (QA finding M3): a job cannot be completed while repair work is still
+        // open. Parts deliberately do not block completion (a part may legitimately still be
+        // on order/returned when the car leaves).
+        if (targetStatus == JobStatuses.Completed
+            && await repairTasksRead.HasOpenTasksAsync(jobId, ct))
+        {
+            throw new RequestValidationException(OpenTasksBlockCompletionMessage);
+        }
+
+        // P2-WP6: a job may only be closed once its (non-voided) invoice is settled.
+        if (targetStatus == JobStatuses.Closed
+            && !await invoicesRead.HasSettledActiveInvoiceAsync(jobId, ct))
+        {
+            throw new RequestValidationException(CloseRequiresPaidInvoiceMessage);
+        }
+
+        // Decision D1 / 06_permission_matrix.md Special Rule 5: cancelling or deleting a job
+        // must carry a reason, enforced here and not only in the UI. It is persisted trimmed.
+        // Checked after existence, legality and role, so it cannot be used to probe those.
+        reason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        if (reason is null && targetStatus is JobStatuses.Cancelled or JobStatuses.Deleted)
+        {
+            throw new RequestValidationException(ReasonRequiredMessage);
+        }
+
+        RequestValidation.MaxLength(reason, TextLimits.MaxNotesLength, "Reason"); // R3
 
         try
         {
@@ -103,6 +188,57 @@ public sealed class JobStatusService(
         }
     }
 
+    /// <summary>
+    /// P2-WP6. completed -> invoiced, reachable ONLY from InvoiceService.GenerateAsync
+    /// (internal: no controller or other assembly can call it), inside the same
+    /// IUnitOfWork transaction that inserts the invoice. Goes through the same
+    /// compare-and-swap IJobMutationRepository.TransitionStatusAsync write (and history
+    /// entry) as every other transition, so Job.Status still has exactly one writer. Throws
+    /// JobConcurrencyConflictException if the job is no longer "completed".
+    /// </summary>
+    internal Task<Job> MarkInvoicedByInvoiceGenerationAsync(Guid jobId, string invoiceNumber, CancellationToken ct) =>
+        jobs.TransitionStatusAsync(
+            jobId, JobStatuses.Completed, JobStatuses.Invoiced, currentTenant.UserId, currentTenant.Role,
+            $"Invoice {invoiceNumber} issued", ct);
+
+    /// <summary>
+    /// P2-WP6. invoiced -> completed, reachable ONLY from InvoiceService.VoidAsync
+    /// (internal), inside the same transaction that voids the invoice, so a corrected
+    /// invoice can be issued. Deliberately NOT in AllowedTransitions -- the public
+    /// TransitionAsync rejects invoiced -> completed as an invalid transition. Records a
+    /// history entry naming the voided invoice. Fix round: the free-text void reason is NOT
+    /// copied into the job history (it stays on the invoice row, visible only to invoice
+    /// readers; the job history is readable by every garage role, mechanics included).
+    /// Throws JobConcurrencyConflictException if the job is no longer "invoiced".
+    /// </summary>
+    internal Task<Job> RevertToCompletedForInvoiceVoidAsync(
+        Guid jobId, string invoiceNumber, CancellationToken ct) =>
+        jobs.TransitionStatusAsync(
+            jobId, JobStatuses.Invoiced, JobStatuses.Completed, currentTenant.UserId, currentTenant.Role,
+            $"Invoice {invoiceNumber} voided", ct);
+
+    /// <summary>
+    /// Fix round (QA finding M3). approved -> in_progress, reachable ONLY from
+    /// RepairTaskService.TransitionStatusAsync (internal) when the first repair task of an
+    /// approved job is started, inside the same IUnitOfWork transaction as the task write.
+    /// Uses the same compare-and-swap write (and history entry, attributed to the acting
+    /// user) as every other transition, so Job.Status keeps exactly one writer. The role rule
+    /// of the public approved -> in_progress edge is re-applied here (every role that may
+    /// start a task is in that set, so this never widens or narrows who can do what). Throws
+    /// JobConcurrencyConflictException if the job is no longer "approved".
+    /// </summary>
+    internal Task<Job> AdvanceToInProgressForTaskStartAsync(Guid jobId, string taskName, CancellationToken ct)
+    {
+        if (!RolesFor(JobStatuses.Approved, JobStatuses.InProgress).Contains(currentTenant.Role))
+        {
+            throw new RolePermissionException($"Job.Transition:{JobStatuses.Approved}->{JobStatuses.InProgress}");
+        }
+
+        return jobs.TransitionStatusAsync(
+            jobId, JobStatuses.Approved, JobStatuses.InProgress, currentTenant.UserId, currentTenant.Role,
+            $"Repair task \"{taskName}\" started", ct);
+    }
+
     private static IReadOnlySet<string> RolesFor(string from, string to) => (from, to) switch
     {
         (JobStatuses.CheckedIn, JobStatuses.EstimatePending) => DispatchRoles,
@@ -112,8 +248,8 @@ public sealed class JobStatusService(
         (JobStatuses.InProgress, JobStatuses.Completed) => FloorRoles,
         (JobStatuses.Completed, JobStatuses.Invoiced) => BillingRoles,
         (JobStatuses.Invoiced, JobStatuses.Closed) => BillingRoles,
-        (_, JobStatuses.Cancelled) => ManagerRoles,
-        (_, JobStatuses.Deleted) => ManagerRoles,
+        (_, JobStatuses.Cancelled) => CancelRoles,
+        (_, JobStatuses.Deleted) => DeleteRoles,
         _ => Set(), // unreachable once AllowedTransitions has already validated (from, to)
     };
 

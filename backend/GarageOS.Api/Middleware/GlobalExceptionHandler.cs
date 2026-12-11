@@ -92,6 +92,28 @@ public sealed class GlobalExceptionHandler(
             return true;
         }
 
+        // Semantically invalid input (blank required field, out-of-range number, a reference
+        // that does not resolve inside the caller's garage, the job-approval estimate gate,
+        // ...). The exception message IS the user-presentable title -- see
+        // RequestValidationException's doc comment.
+        if (exception is RequestValidationException requestValidationException)
+        {
+            logger.LogInformation("Request validation failed for {Method} {Path}: {Title}",
+                httpContext.Request.Method, httpContext.Request.Path, requestValidationException.Title);
+
+            var validationDetails = new ProblemDetails
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = requestValidationException.Title,
+                Type = "https://tools.ietf.org/html/rfc7231#section-6.5.1",
+                Instance = httpContext.Request.Path,
+            };
+            httpContext.Response.StatusCode = validationDetails.Status.Value;
+            await httpContext.Response.WriteAsJsonAsync(
+                validationDetails, options: null, contentType: "application/problem+json", cancellationToken);
+            return true;
+        }
+
         // P2-WP3: an invalid Job.Status transition attempt (e.g. a skip-ahead transition, or
         // a transition attempted from a terminal state) -- see
         // InvalidJobStatusTransitionException's doc comment for why this is 400, not 403.

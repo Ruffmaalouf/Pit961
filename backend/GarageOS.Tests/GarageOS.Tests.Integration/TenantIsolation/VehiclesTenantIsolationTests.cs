@@ -40,8 +40,11 @@ public class VehiclesTenantIsolationTests(IntegrationTestFixture fixture)
         Assert.Equal(1, count);
     }
 
+    // DbContext-level only: this does NOT prove a client cannot supply a garage id (the test sets GarageId
+    // itself). That is proven over HTTP in ClientSuppliedGarageIdHttpTests; this checks the TenantGuard
+    // rejects a foreign id and that an explicitly given id is what gets stored.
     [Fact]
-    public async Task GarageId_CannotBeClientSupplied_OnCreate()
+    public async Task DbContext_PersistsExplicitGarageId_AndTenantGuardRejectsAForeignOne()
     {
         await fixture.ResetDatabaseAsync();
         var tenants = new TwoTenantFixture();

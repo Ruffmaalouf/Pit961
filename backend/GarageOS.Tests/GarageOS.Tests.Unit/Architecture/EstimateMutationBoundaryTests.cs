@@ -57,6 +57,11 @@ using System.Text.RegularExpressions;
 /// </summary>
 public class EstimateMutationBoundaryTests
 {
+    // P2-WP7 fix: raw SQL only ever appears INSIDE a string literal, so these run against
+    // SourceScanUtilities.MaskCommentsOnly (literal content kept), not the fully masked text
+    // where they could never match -- see RawSqlScanRegressionTests.
+    private static readonly Regex[] RawSqlPatterns = SourceScanUtilities.RawSqlWritePatterns("estimates");
+
     private static readonly Regex[] BypassPatterns =
     {
         // AppDbContext.Estimates.Update(...) / UpdateRange(...)
@@ -66,7 +71,7 @@ public class EstimateMutationBoundaryTests
         // Raw/interpolated SQL bypass vector (same style AccountProvisioningService itself
         // uses legitimately via FromSqlInterpolated -- guarding against the same pattern
         // being misused against `estimates`).
-        new(@"UPDATE\s+estimates\s+SET", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+        // Raw-SQL write patterns moved to RawSqlPatterns above (scanned against comment-only-masked text).
         // Attach() puts an entity into the Unchanged tracked state; EF's snapshot change
         // detection then marks any subsequently-set property Modified WITHOUT any call
         // ever containing the text "Update(".
@@ -133,11 +138,12 @@ public class EstimateMutationBoundaryTests
         var backendDir = FindBackendDirectory();
         var violations = new List<string>();
 
-        foreach (var (normalized, text) in ScanFiles(backendDir))
+        foreach (var (normalized, text) in SourceScanUtilities.RequireSaneScan(ScanFiles(backendDir).ToList(), backendDir, AllowedRelativePath))
         {
             var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
 
-            if (BypassPatterns.Any(p => p.IsMatch(masked)))
+            if (BypassPatterns.Any(p => p.IsMatch(masked))
+                || RawSqlPatterns.Any(p => p.IsMatch(SourceScanUtilities.MaskCommentsOnly(text))))
             {
                 violations.Add($"{normalized} (mutation bypass pattern)");
             }
@@ -163,7 +169,7 @@ public class EstimateMutationBoundaryTests
         var backendDir = FindBackendDirectory();
         var violations = new List<string>();
 
-        foreach (var (normalized, text) in ScanFiles(backendDir))
+        foreach (var (normalized, text) in SourceScanUtilities.RequireSaneScan(ScanFiles(backendDir).ToList(), backendDir, AllowedRelativePath))
         {
             var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
 
@@ -197,7 +203,7 @@ public class EstimateMutationBoundaryTests
         foreach (var projectDir in ScannedProjectDirs)
         {
             var dir = Path.Combine(backendDir, projectDir);
-            if (!Directory.Exists(dir)) continue;
+            SourceScanUtilities.RequireProjectDirectory(dir);
 
             foreach (var file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
             {

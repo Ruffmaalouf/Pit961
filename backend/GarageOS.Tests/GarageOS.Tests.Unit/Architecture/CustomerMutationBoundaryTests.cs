@@ -29,11 +29,16 @@ using System.Text.RegularExpressions;
 /// </summary>
 public class CustomerMutationBoundaryTests
 {
+    // P2-WP7 fix: raw SQL only ever appears INSIDE a string literal, so these run against
+    // SourceScanUtilities.MaskCommentsOnly (literal content kept), not the fully masked text
+    // where they could never match -- see RawSqlScanRegressionTests.
+    private static readonly Regex[] RawSqlPatterns = SourceScanUtilities.RawSqlWritePatterns("customers");
+
     private static readonly Regex[] BypassPatterns =
     {
         new(@"\bCustomers\s*\.\s*Update(Range)?\s*\(", RegexOptions.Compiled),
         new(@"Set<\s*Customer\s*>\s*\(\s*\)\s*\.\s*Update", RegexOptions.Compiled),
-        new(@"UPDATE\s+customers\s+SET", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+        // Raw-SQL write patterns moved to RawSqlPatterns above (scanned against comment-only-masked text).
         new(@"\bCustomers\s*\.\s*Attach(Range)?\s*\(", RegexOptions.Compiled),
         new(@"Set<\s*Customer\s*>\s*\(\s*\)\s*\.\s*Attach", RegexOptions.Compiled),
         // Unanchored on receiver name from the start -- see EstimateMutationBoundaryTests'
@@ -75,11 +80,12 @@ public class CustomerMutationBoundaryTests
         var backendDir = FindBackendDirectory();
         var violations = new List<string>();
 
-        foreach (var (normalized, text) in ScanFiles(backendDir))
+        foreach (var (normalized, text) in SourceScanUtilities.RequireSaneScan(ScanFiles(backendDir).ToList(), backendDir, AllowedRelativePath))
         {
             var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
 
-            if (BypassPatterns.Any(p => p.IsMatch(masked)))
+            if (BypassPatterns.Any(p => p.IsMatch(masked))
+                || RawSqlPatterns.Any(p => p.IsMatch(SourceScanUtilities.MaskCommentsOnly(text))))
             {
                 violations.Add($"{normalized} (mutation bypass pattern)");
             }
@@ -105,7 +111,7 @@ public class CustomerMutationBoundaryTests
         var backendDir = FindBackendDirectory();
         var violations = new List<string>();
 
-        foreach (var (normalized, text) in ScanFiles(backendDir))
+        foreach (var (normalized, text) in SourceScanUtilities.RequireSaneScan(ScanFiles(backendDir).ToList(), backendDir, AllowedRelativePath))
         {
             var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
 
@@ -137,7 +143,7 @@ public class CustomerMutationBoundaryTests
         foreach (var projectDir in ScannedProjectDirs)
         {
             var dir = Path.Combine(backendDir, projectDir);
-            if (!Directory.Exists(dir)) continue;
+            SourceScanUtilities.RequireProjectDirectory(dir);
 
             foreach (var file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
             {

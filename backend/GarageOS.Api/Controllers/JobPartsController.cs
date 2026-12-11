@@ -1,5 +1,9 @@
 using GarageOS.Api.Contracts;
+using GarageOS.Application.Abstractions;
+using GarageOS.Application.Common;
 using GarageOS.Application.JobParts;
+using GarageOS.Application.RepairTasks;
+using GarageOS.Domain.Common;
 using GarageOS.Domain.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -18,7 +22,7 @@ namespace GarageOS.Api.Controllers;
 [ApiController]
 [Route("api/v1/parts")]
 [Authorize(Policy = "GarageTenant")]
-public sealed class JobPartsController(JobPartService jobPartService) : ControllerBase
+public sealed class JobPartsController(JobPartService jobPartService, ICurrentTenant currentTenant) : ControllerBase
 {
     [HttpPost]
     public async Task<ActionResult<JobPartDto>> Create([FromBody] CreateJobPartRequest request, CancellationToken ct)
@@ -36,6 +40,7 @@ public sealed class JobPartsController(JobPartService jobPartService) : Controll
             // identical rationale (a well-formed request conflicting with the current state
             // of the parent Job, not an invalid-data 400).
             JobPartMutationOutcome.JobNotApproved => Conflict(new { error = "This job has not been approved yet -- parts cannot be created or transitioned until its estimate is approved." }),
+            JobPartMutationOutcome.JobInvoiced => Conflict(new { error = WorkItemMessages.JobInvoiced }),
             _ => CreatedAtAction(nameof(GetById), new { id = result.JobPart!.Id }, ToDto(result.JobPart!)),
         };
     }
@@ -51,6 +56,10 @@ public sealed class JobPartsController(JobPartService jobPartService) : Controll
     public async Task<ActionResult<IReadOnlyList<JobPartDto>>> ListByJob(Guid jobId, CancellationToken ct)
     {
         var parts = await jobPartService.ListByJobIdAsync(jobId, ct);
+        if (parts is null)
+        {
+            return NotFound(); // D3: a job not assigned to the calling mechanic
+        }
         return Ok(parts.Select(ToDto).ToList());
     }
 
@@ -86,12 +95,22 @@ public sealed class JobPartsController(JobPartService jobPartService) : Controll
         JobPartMutationOutcome.InvalidFields => BadRequest(new { error = result.ErrorMessage }),
         JobPartMutationOutcome.MissingReturnReason => BadRequest(new { error = result.ErrorMessage }),
         JobPartMutationOutcome.JobNotApproved => Conflict(new { error = "This job is not in a state that allows part activity -- its estimate must be approved first." }),
+        JobPartMutationOutcome.JobInvoiced => Conflict(new { error = WorkItemMessages.JobInvoiced }),
         _ => Ok(ToDto(result.JobPart!)),
     };
 
-    private static JobPartDto ToDto(JobPart p) => new(
-        p.Id, p.JobId, p.Name, p.PartNumber, p.SupplierId, p.SupplierNameSnapshot,
-        p.Quantity, p.UnitCost, p.UnitPrice, p.SuppliedBy, p.Status,
-        p.OrderedAt, p.ExpectedAt, p.ArrivedAt, p.InstalledAt, p.ReturnDate, p.ReturnReason, p.IssueNote,
-        p.CreatedAt, p.UpdatedAt);
+    /// <summary>The single redaction point for job-part money: cost is hidden from advisor/mechanic,
+    /// price from mechanic (see MoneyVisibility). The stored values are never altered.</summary>
+    private JobPartDto ToDto(JobPart p)
+    {
+        var role = currentTenant.Role;
+        return new JobPartDto(
+            p.Id, p.JobId, p.Name, p.PartNumber, p.SupplierId, p.SupplierNameSnapshot,
+            p.Quantity, MoneyVisibility.CostOrNull(role, p.UnitCost), MoneyVisibility.PriceOrNull(role, p.UnitPrice), p.SuppliedBy, p.Status,
+            p.OrderedAt, p.ExpectedAt, p.ArrivedAt, p.InstalledAt, p.ReturnDate, p.ReturnReason, p.IssueNote,
+            p.CreatedAt, p.UpdatedAt,
+            // Line totals follow the SAME redaction as the unit field they derive from.
+            MoneyVisibility.PriceOrNull(role, MoneyRounding.LineTotal(p.Quantity, p.UnitPrice)),
+            MoneyVisibility.CostOrNull(role, MoneyRounding.LineTotal(p.Quantity, p.UnitCost)));
+    }
 }

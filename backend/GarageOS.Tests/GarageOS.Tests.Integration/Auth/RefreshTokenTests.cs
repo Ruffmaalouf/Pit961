@@ -106,11 +106,14 @@ public class RefreshTokenTests(IntegrationTestFixture fixture)
             new LoginRequest(user.Email, AuthTestFixtures.DefaultPassword));
         var refreshCookie = CookieTestHelpers.ExtractCookieValue(loginResponse, "garageos_refresh_token")!;
 
-        Task<HttpResponseMessage> SendRefresh()
+        async Task<HttpResponseMessage> SendRefresh()
         {
+            // async + await so the request is not disposed while the send is still in flight.
             using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/auth/refresh");
             request.Headers.Add("Cookie", refreshCookie);
-            return client.SendAsync(request);
+            var response = await client.SendAsync(request);
+            await response.Content.LoadIntoBufferAsync();
+            return response;
         }
 
         // No await between dispatch -- both requests are in flight against the database
@@ -130,10 +133,15 @@ public class RefreshTokenTests(IntegrationTestFixture fixture)
             .Where(rt => rt.UserId == user.Id && rt.RevokedAt == null)
             .ToListAsync();
 
-        // Exactly the winner's newly-issued token may remain active; the loser's
-        // just-inserted replacement and the original presented token must both be
-        // revoked (see AuthService.RefreshAsync's claim-failure branch).
-        Assert.True(activeTokens.Count <= 1,
-            $"Expected at most 1 active refresh token after a concurrent-reuse race, found {activeTokens.Count}.");
+        // The exact invariant (derived from AuthService.RefreshAsync): each racer inserts its
+        // replacement token BEFORE trying to claim the presented one, so by the time the loser
+        // fails its claim (which can only happen after the winner committed its claim, hence
+        // after the winner inserted its own replacement), "revoke everything active for the user"
+        // sweeps up the winner's freshly issued token as well. Reuse detection is a theft signal:
+        // NO session may survive. So: three rows (original + two replacements), all revoked.
+        Assert.Empty(activeTokens);
+        var allTokens = await db.RefreshTokens.Where(rt => rt.UserId == user.Id).ToListAsync();
+        Assert.Equal(3, allTokens.Count);
+        Assert.All(allTokens, rt => Assert.NotNull(rt.RevokedAt));
     }
 }

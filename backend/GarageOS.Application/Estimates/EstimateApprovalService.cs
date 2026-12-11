@@ -22,11 +22,16 @@ namespace GarageOS.Application.Estimates;
 public sealed class EstimateApprovalService(
     IEstimateMutationRepository estimates,
     IBusinessRuleAuthorizer businessRuleAuthorizer,
-    ICurrentTenant currentTenant)
+    ICurrentTenant currentTenant,
+    IGarageProfileQueryRepository garageSettings)
 {
     public async Task<EstimateApprovalRoutingResult> RouteStatusAsync(
         Guid estimateId, string requestedStatus, CancellationToken ct = default)
     {
+        // Submitting an estimate for approval is a front-desk action (owner/manager/
+        // advisor). Role first: it depends only on the caller, never on the estimate.
+        RequestValidation.EnsureRole(currentTenant, RoleSets.FrontDesk, "Estimate.Submit");
+
         var estimate = await estimates.FindByIdAsync(estimateId, ct);
         if (estimate is null)
         {
@@ -56,9 +61,11 @@ public sealed class EstimateApprovalService(
         }
 
         // Always reads Subtotal (pre-discount), never Total -- 06_permission_matrix.md
-        // Special Rule 3.
+        // Special Rule 3. D6: the threshold is the caller garage's stored setting (default
+        // 500.00), passed into the single EstimateApprovalThresholdHandler evaluation.
+        var rules = await garageSettings.GetBusinessRulesAsync(ct);
         var outcome = await businessRuleAuthorizer.AuthorizeEstimateApprovalThresholdAsync(
-            estimate.GarageId, estimate.Subtotal, ct);
+            estimate.GarageId, estimate.Subtotal, rules.EstimateApprovalThreshold, ct);
 
         if (!outcome.Succeeded && outcome.FailureReason == "tenant_mismatch")
         {
@@ -76,7 +83,11 @@ public sealed class EstimateApprovalService(
 
         try
         {
-            await estimates.UpdateApprovalRoutingStatusAsync(estimateId, finalStatus, ct);
+            // The repository re-verifies, inside its write, that the row is still "draft"
+            // with the very figures this routing decision was computed from -- a concurrent
+            // item replace/discount turns this into a 409 instead of a stale "sent".
+            await estimates.UpdateApprovalRoutingStatusAsync(
+                estimateId, "draft", EstimateFigures.Of(estimate), finalStatus, ct);
         }
         catch (EstimateConcurrencyConflictException)
         {
@@ -97,6 +108,11 @@ public sealed class EstimateApprovalService(
     public async Task<EstimateApprovalRoutingResult> ClearOwnerApprovalAsync(
         Guid estimateId, CancellationToken ct = default)
     {
+        // R4: role first -- it depends only on the caller, so a non-Owner gets 403 whatever
+        // the estimate's state (previously a non-Owner probing a non-pending estimate saw the
+        // state 400 instead, learning its state).
+        RequestValidation.EnsureRole(currentTenant, RoleSets.OwnerOnly, "Estimate.ClearOwnerApproval");
+
         var estimate = await estimates.FindByIdAsync(estimateId, ct);
         if (estimate is null)
         {
@@ -117,15 +133,11 @@ public sealed class EstimateApprovalService(
                 "This estimate is not pending owner approval.");
         }
 
-        if (currentTenant.Role != "owner")
-        {
-            throw new RolePermissionException("Estimate.ClearOwnerApproval");
-        }
-
         const string clearedStatus = "sent";
         try
         {
-            await estimates.UpdateApprovalRoutingStatusAsync(estimateId, clearedStatus, ct);
+            await estimates.UpdateApprovalRoutingStatusAsync(
+                estimateId, "pending_owner_approval", expectedFigures: null, clearedStatus, ct);
         }
         catch (EstimateConcurrencyConflictException)
         {

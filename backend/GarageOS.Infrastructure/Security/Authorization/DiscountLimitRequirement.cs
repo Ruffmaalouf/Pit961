@@ -6,9 +6,11 @@ namespace GarageOS.Infrastructure.Security.Authorization;
 /// WP-5 brief §1. Resource carried into IAuthorizationService.AuthorizeAsync for the
 /// "DiscountLimit" policy. DiscountPercent is the caller's PROPOSED percent for this
 /// request -- Estimate has no stored discount-percent column, so this is never a value
-/// read back off a persisted entity.
+/// read back off a persisted entity. ManagerCapPercent (final decisions contract D6) is the
+/// caller garage's GarageSettings.DiscountLimitPercent (default 15.00), loaded by
+/// EstimateDiscountService.
 /// </summary>
-public sealed record DiscountAuthorizationResource(Guid GarageId, decimal DiscountPercent);
+public sealed record DiscountAuthorizationResource(Guid GarageId, decimal DiscountPercent, decimal ManagerCapPercent);
 
 /// <summary>
 /// Resource-based -- like <see cref="EstimateApprovalThresholdRequirement"/>, do NOT
@@ -24,8 +26,8 @@ public sealed class DiscountLimitRequirement : IAuthorizationRequirement;
 
 /// <summary>
 /// WP-5 brief §1. Enforces 06_permission_matrix.md's "Apply discount" row: Owner may
-/// discount unrestricted (may exceed 15%); Manager may discount capped at &lt;= 15.00%
-/// inclusive; every other role (Advisor/Reception/Mechanic/Accountant) is denied outright
+/// discount unrestricted (may exceed the cap); Manager may discount capped at &lt;= the
+/// garage's cap inclusive (resource.ManagerCapPercent, D6; 15.00% by default); every other role (Advisor/Reception/Mechanic/Accountant) is denied outright
 /// regardless of the requested percent. DiscountPercent &lt; 0 is NOT sanitized here --
 /// that is an ordinary input-validation concern the calling application-service rejects
 /// before this check ever runs, keeping this handler a pure permission/threshold decision.
@@ -33,8 +35,6 @@ public sealed class DiscountLimitRequirement : IAuthorizationRequirement;
 public sealed class DiscountLimitHandler
     : AuthorizationHandler<DiscountLimitRequirement, DiscountAuthorizationResource>
 {
-    public const decimal ManagerCapPercent = 15.00m;
-
     // Exact-string role comparison, matching this codebase's existing convention
     // (User.Role/JWT "role" claim are always seeded/issued lowercase; PlatformAdminHandler
     // does exact HasClaim("platform_admin", "true") matching too) -- no case-normalization
@@ -68,9 +68,9 @@ public sealed class DiscountLimitHandler
             return Task.CompletedTask;
         }
 
-        if (role == "owner" || resource.DiscountPercent <= ManagerCapPercent)
+        if (role == "owner" || resource.DiscountPercent <= resource.ManagerCapPercent)
         {
-            // Owner = Admin/unrestricted (may exceed 15%). Manager <= 15.00% inclusive.
+            // Owner = Admin/unrestricted (may exceed the cap). Manager <= cap, inclusive.
             context.Succeed(requirement);
             return Task.CompletedTask;
         }

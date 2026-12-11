@@ -36,38 +36,33 @@ public static class JobStatuses
         [CheckedIn, EstimatePending, AwaitingApproval, Approved, InProgress, Completed, Invoiced];
 
     /// <summary>
-    /// P2-WP5 QA-remediation (BLOCKER B1, `14_phase2_execution_plan.md` P2-WP5's data-flow
-    /// clarification / `DECISIONS.md` #12 line 112): the set of <c>Job.Status</c> values
-    /// under which RepairTask/JobPart creation and status-transition activity is permitted.
-    /// Callers read this against a <c>Job</c> row fetched via <c>IJobQueryRepository</c> --
-    /// the read side of the table <c>JobStatusService</c> is the sole authoritative writer
-    /// of -- never against <c>Estimate.Status</c> directly, keeping <c>JobStatusService</c>
-    /// (which itself already consulted <c>Estimate.Status</c> before writing
-    /// <c>approved</c>) the single arbiter of the approval signal.
+    /// P2-WP5 QA-remediation (BLOCKER B1), narrowed in the fix round (QA finding M3; this set
+    /// replaces the former <c>ActivatedForWorkItems</c>, which also admitted invoiced/closed):
+    /// the <c>Job.Status</c> values under which RepairTask/JobPart rows may be created, edited
+    /// and moved through their lifecycle. Callers read this against a <c>Job</c> row fetched
+    /// via <c>IJobQueryRepository</c> -- never against <c>Estimate.Status</c> -- keeping
+    /// <c>JobStatusService</c> the single arbiter of the approval signal.
     ///
-    /// Membership reasoning (documented per QA's explicit request to justify the exact
-    /// set, not just cite the plan text verbatim): <c>Approved</c> and <c>InProgress</c> are
-    /// the two states the plan text names by name ("the approved/in_progress transition").
-    /// This set additionally includes <c>Completed</c>, <c>Invoiced</c>, and <c>Closed</c> --
-    /// once a Job has genuinely cleared the approval gate, work items already created under
-    /// it must remain fully operable through the rest of the Job's own forward lifecycle
-    /// (e.g. a Mechanic completing the very last RepairTask, or a JobPart being flagged
-    /// arrived/returned) even if a different actor has already advanced the Job itself to
-    /// Completed/Invoiced/Closed in the meantime -- JobStatusService does not require every
-    /// RepairTask/JobPart to be terminal before allowing that Job transition, so gating task/
-    /// part activity strictly to Approved/InProgress would create a real usability trap
-    /// (legitimate in-flight work suddenly un-actionable). Owner Decision #7 (`DECISIONS.md`
-    /// #12) makes the same "do not destroy or freeze already-real work" call for a
-    /// superseded Estimate ("already-performed work... stays attached to the Job...
-    /// reconciled at invoicing regardless of which Estimate revision authorized [it]"); this
-    /// set applies that same non-destructive principle symmetrically to the Job's own
-    /// forward status progression. <c>CheckedIn</c>, <c>EstimatePending</c>, and
-    /// <c>AwaitingApproval</c> are excluded because the estimate has not yet cleared
-    /// approval -- this is the actual gate the acceptance criterion ("tasks/parts only
-    /// activate once gated by an approved estimate") requires. <c>Cancelled</c> and
-    /// <c>Deleted</c> are excluded because the garage has explicitly abandoned the Job; no
-    /// new or continued work-item activity should be possible against an abandoned
-    /// Job.</summary>
-    public static readonly IReadOnlySet<string> ActivatedForWorkItems =
-        new HashSet<string>(StringComparer.Ordinal) { Approved, InProgress, Completed, Invoiced, Closed };
+    /// <c>CheckedIn</c>/<c>EstimatePending</c>/<c>AwaitingApproval</c> are excluded because the
+    /// estimate has not cleared approval yet; <c>Cancelled</c>/<c>Deleted</c> because the job
+    /// was abandoned; <c>Invoiced</c>/<c>Closed</c> because the work has been billed (see
+    /// <see cref="WorkItemsBilled"/>). <c>Completed</c> stays editable so a completed job can
+    /// still be corrected before it is invoiced (parts do not block completion).
+    /// </summary>
+    public static readonly IReadOnlySet<string> WorkItemsEditable =
+        new HashSet<string>(StringComparer.Ordinal) { Approved, InProgress, Completed };
+
+    /// <summary>
+    /// Fix round (QA finding M3): job states in which the work has been invoiced, so tasks and
+    /// parts are frozen -- no create, no field edit, no status transition -- with the single
+    /// exception of sending a part back (<c>JobPart -&gt; returned</c>, manager/owner), which
+    /// stays possible after billing.
+    /// </summary>
+    public static readonly IReadOnlySet<string> WorkItemsBilled =
+        new HashSet<string>(StringComparer.Ordinal) { Invoiced, Closed };
+
+    /// <summary>Fix round (QA finding M3): job states in which the intake details
+    /// (<c>PUT /api/v1/jobs/{id}</c>) can no longer be edited -- the same three states as
+    /// <see cref="ClosedSet"/>.</summary>
+    public static readonly IReadOnlySet<string> IntakeLocked = ClosedSet;
 }

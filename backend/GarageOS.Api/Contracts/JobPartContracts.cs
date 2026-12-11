@@ -18,9 +18,13 @@ public sealed record UpdateJobPartRequest(
 
 public sealed record TransitionJobPartStatusRequest(string TargetStatus, string? ReturnReason, string? IssueNote);
 
+/// <summary><c>LineTotal</c> / <c>LineCostTotal</c> are the server-computed
+/// round(quantity x unitPrice) / round(quantity x unitCost) under the one MoneyRounding line
+/// rule; each is null exactly when the matching unit field is redacted for the caller.</summary>
 public sealed record JobPartDto(
     Guid Id, Guid JobId, string Name, string? PartNumber, Guid? SupplierId, string? SupplierNameSnapshot,
-    decimal Quantity, decimal UnitCost, decimal UnitPrice, string SuppliedBy, string Status,
+    decimal Quantity, decimal? UnitCost, decimal? UnitPrice, string SuppliedBy, string Status,
     DateTimeOffset? OrderedAt, DateTimeOffset? ExpectedAt, DateTimeOffset? ArrivedAt, DateTimeOffset? InstalledAt,
     DateOnly? ReturnDate, string? ReturnReason, string? IssueNote,
-    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
+    decimal? LineTotal, decimal? LineCostTotal);

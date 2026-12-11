@@ -91,12 +91,20 @@ using System.Text.RegularExpressions;
 /// </summary>
 public class GarageInsertBoundaryTests
 {
+    // P2-WP7 fix: raw SQL only ever appears INSIDE a string literal, so this runs against
+    // SourceScanUtilities.MaskCommentsOnly (literal content kept), not the fully masked text
+    // where it could never match -- see RawSqlScanRegressionTests.
+    private static readonly Regex[] RawSqlPatterns =
+    {
+        SourceScanUtilities.RawSqlInsertPattern("garages"),
+    };
+
     // Direct patterns: the DbSet/type name is textually present at the call site itself.
     private static readonly Regex[] DirectBypassPatterns =
     {
         new(@"\bGarages\s*\.\s*Add(Range)?\s*\(", RegexOptions.Compiled),
         new(@"\bSet<\s*Garage\s*>\s*\(\s*\)\s*\.\s*Add", RegexOptions.Compiled),
-        new(@"INSERT\s+INTO\s+garages\b", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+        // INSERT INTO garages moved to RawSqlPatterns above (scanned against comment-only-masked text).
 
         // KI-8: EF Core's non-generic DbContext.Add(object)/AddAsync(object)/
         // AddRange(IEnumerable<object>) overloads, called with an inline `new Garage`.
@@ -147,11 +155,12 @@ public class GarageInsertBoundaryTests
         var backendDir = FindBackendDirectory();
         var violations = new List<string>();
 
-        foreach (var (normalized, text) in ScanFiles(backendDir))
+        foreach (var (normalized, text) in SourceScanUtilities.RequireSaneScan(ScanFiles(backendDir).ToList(), backendDir, AllowedRelativePath))
         {
             var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
 
-            if (DirectBypassPatterns.Any(p => p.IsMatch(masked)))
+            if (DirectBypassPatterns.Any(p => p.IsMatch(masked))
+                || RawSqlPatterns.Any(p => p.IsMatch(SourceScanUtilities.MaskCommentsOnly(text))))
             {
                 violations.Add($"{normalized} (direct bypass pattern)");
                 continue;
@@ -200,7 +209,7 @@ public class GarageInsertBoundaryTests
         foreach (var projectDir in ScannedProjectDirs)
         {
             var dir = Path.Combine(backendDir, projectDir);
-            if (!Directory.Exists(dir)) continue;
+            SourceScanUtilities.RequireProjectDirectory(dir);
 
             foreach (var file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
             {

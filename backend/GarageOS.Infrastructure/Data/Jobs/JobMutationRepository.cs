@@ -58,7 +58,10 @@ public sealed class JobMutationRepository(AppDbContext db) : IJobMutationReposit
 
     public async Task UpdateIntakeDetailsAsync(Guid jobId, UpdateJobIntakeFields fields, CancellationToken ct = default)
     {
-        var job = await db.Jobs.SingleAsync(j => j.Id == jobId, ct);
+        // A concurrent soft-delete removes the row via the default query filter between the
+        // service's read and this re-fetch: fold it into the same conflict path as an xmin race.
+        var job = await db.Jobs.SingleOrDefaultAsync(j => j.Id == jobId, ct)
+            ?? throw new JobConcurrencyConflictException(jobId);
         job.PrimaryMechanicId = fields.PrimaryMechanicId;
         job.SecondaryMechanicId = fields.SecondaryMechanicId;
         job.MileageAtIntake = fields.MileageAtIntake;
@@ -71,7 +74,14 @@ public sealed class JobMutationRepository(AppDbContext db) : IJobMutationReposit
         job.UpdatedAt = DateTimeOffset.UtcNow;
         // Deliberately never touches Status/Cancelled*/Deleted* -- guarded by
         // JobMutationBoundaryTests and UpdateJobIntakeFields' own shape (no Status property).
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new JobConcurrencyConflictException(jobId);
+        }
     }
 
     public async Task<Job> TransitionStatusAsync(

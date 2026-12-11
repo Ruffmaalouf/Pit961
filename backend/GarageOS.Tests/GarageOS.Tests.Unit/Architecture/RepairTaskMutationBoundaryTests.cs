@@ -17,6 +17,11 @@ using System.Text.RegularExpressions;
 /// </summary>
 public class RepairTaskMutationBoundaryTests
 {
+    // P2-WP7 fix: raw SQL only ever appears INSIDE a string literal, so these run against
+    // SourceScanUtilities.MaskCommentsOnly (literal content kept), not the fully masked text
+    // where they could never match -- see RawSqlScanRegressionTests.
+    private static readonly Regex[] RawSqlPatterns = SourceScanUtilities.RawSqlWritePatterns("repair_tasks");
+
     private static readonly Regex[] BypassPatterns =
     {
         // AppDbContext.RepairTasks.Update(...) / UpdateRange(...)
@@ -24,7 +29,7 @@ public class RepairTaskMutationBoundaryTests
         // db.Set<RepairTask>().Update(...)
         new(@"Set<\s*RepairTask\s*>\s*\(\s*\)\s*\.\s*Update", RegexOptions.Compiled),
         // Raw/interpolated SQL bypass vector.
-        new(@"UPDATE\s+repair_tasks\s+SET", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+        // Raw-SQL write patterns moved to RawSqlPatterns above (scanned against comment-only-masked text).
         // Attach() puts an entity into the Unchanged tracked state; EF's snapshot change
         // detection then marks any subsequently-set property Modified WITHOUT any call
         // ever containing the text "Update(".
@@ -68,11 +73,12 @@ public class RepairTaskMutationBoundaryTests
         var backendDir = FindBackendDirectory();
         var violations = new List<string>();
 
-        foreach (var (normalized, text) in ScanFiles(backendDir))
+        foreach (var (normalized, text) in SourceScanUtilities.RequireSaneScan(ScanFiles(backendDir).ToList(), backendDir, AllowedRelativePath))
         {
             var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
 
-            if (BypassPatterns.Any(p => p.IsMatch(masked)))
+            if (BypassPatterns.Any(p => p.IsMatch(masked))
+                || RawSqlPatterns.Any(p => p.IsMatch(SourceScanUtilities.MaskCommentsOnly(text))))
             {
                 violations.Add($"{normalized} (mutation bypass pattern)");
             }
@@ -98,7 +104,7 @@ public class RepairTaskMutationBoundaryTests
         var backendDir = FindBackendDirectory();
         var violations = new List<string>();
 
-        foreach (var (normalized, text) in ScanFiles(backendDir))
+        foreach (var (normalized, text) in SourceScanUtilities.RequireSaneScan(ScanFiles(backendDir).ToList(), backendDir, AllowedRelativePath))
         {
             var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
 
@@ -129,7 +135,7 @@ public class RepairTaskMutationBoundaryTests
         foreach (var projectDir in ScannedProjectDirs)
         {
             var dir = Path.Combine(backendDir, projectDir);
-            if (!Directory.Exists(dir)) continue;
+            SourceScanUtilities.RequireProjectDirectory(dir);
 
             foreach (var file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
             {

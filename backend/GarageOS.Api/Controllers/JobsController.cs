@@ -14,6 +14,10 @@ namespace GarageOS.Api.Controllers;
 /// through UpdateIntake -- the same "no arbitrary raw status assignment at the HTTP
 /// boundary" principle VehiclesController's DELETE-for-soft-delete split already
 /// establishes (P2-WP3_ARCHITECTURE.md §6.4).
+///
+/// Final decisions contract D3/D4: mechanic scoping (404 for a job not assigned to the
+/// mechanic) is enforced in the services; every JobDto is built from
+/// JobManagementService.ToViewAsync, which carries the role-reduced customer display name.
 /// </summary>
 [ApiController]
 [Route("api/v1/jobs")]
@@ -38,7 +42,7 @@ public sealed class JobsController(
             JobMutationOutcome.CustomerNotFound => NotFound(new { error = "Customer not found." }),
             JobMutationOutcome.VehicleNotFound => NotFound(new { error = "Vehicle not found." }),
             JobMutationOutcome.ParentJobNotFound => NotFound(new { error = "Parent job not found." }),
-            _ => CreatedAtAction(nameof(GetById), new { id = result.Job!.Id }, ToDto(result.Job!)),
+            _ => CreatedAtAction(nameof(GetById), new { id = result.Job!.Id }, await ToDtoAsync(result.Job!, ct)),
         };
     }
 
@@ -46,33 +50,33 @@ public sealed class JobsController(
     public async Task<ActionResult<JobDto>> GetById(Guid id, CancellationToken ct)
     {
         var job = await jobService.GetByIdAsync(id, ct);
-        return job is null ? NotFound() : Ok(ToDto(job));
+        return job is null ? NotFound() : Ok(await ToDtoAsync(job, ct));
     }
 
     [HttpPut("{id:guid}")]
     public async Task<ActionResult<JobDto>> UpdateIntake(
         Guid id, [FromBody] UpdateJobIntakeRequest request, CancellationToken ct)
     {
-        var updated = await jobService.UpdateIntakeAsync(
+        var result = await jobService.UpdateIntakeAsync(
             id, new UpdateJobIntakeFields(
                 request.PrimaryMechanicId, request.SecondaryMechanicId, request.MileageAtIntake,
                 request.CustomerComplaint, request.AdvisorNotes, request.PromisedAt,
                 request.CustomerWaiting, request.Overnight, request.OvernightNote), ct);
 
-        return updated is null ? NotFound() : Ok(ToDto(updated));
+        return result.Outcome switch
+        {
+            JobMutationOutcome.NotFound => NotFound(),
+            JobMutationOutcome.Conflict => Conflict(new { error = "This job was updated by someone else. Please refresh and try again." }),
+            JobMutationOutcome.IntakeLocked => Conflict(new { error = JobMessages.IntakeLocked }),
+            _ => Ok(await ToDtoAsync(result.Job!, ct)),
+        };
     }
 
     [HttpGet("{id:guid}/history")]
     public async Task<ActionResult<IReadOnlyList<JobHistoryEntryDto>>> GetHistory(Guid id, CancellationToken ct)
     {
-        var job = await jobService.GetByIdAsync(id, ct);
-        if (job is null)
-        {
-            return NotFound();
-        }
-
         var history = await jobService.GetHistoryAsync(id, ct);
-        return Ok(history.Select(ToHistoryDto).ToList());
+        return history is null ? NotFound() : Ok(history.Select(ToHistoryDto).ToList());
     }
 
     /// <summary>The ONLY HTTP entry point that can change Status.</summary>
@@ -85,7 +89,7 @@ public sealed class JobsController(
         {
             JobTransitionOutcome.NotFound => NotFound(),
             JobTransitionOutcome.Conflict => Conflict(new { error = "This job was updated by someone else. Please refresh and try again." }),
-            _ => Ok(ToDto(result.Job!)),
+            _ => Ok(await ToDtoAsync(result.Job!, ct)),
         };
     }
 
@@ -98,11 +102,18 @@ public sealed class JobsController(
         return Ok(new FloorBoardResponse(columns));
     }
 
-    private static JobDto ToDto(Job j) => new(
-        j.Id, j.JobNumber, j.CustomerId, j.VehicleId, j.PrimaryMechanicId, j.SecondaryMechanicId, j.Status,
-        j.MileageAtIntake, j.CustomerComplaint, j.AdvisorNotes, j.PromisedAt, j.CustomerWaiting, j.Source,
-        j.Overnight, j.OvernightNote, j.IsWarrantyReturn, j.ParentJobId,
-        j.CancellationReason, j.DeletionReason, j.CreatedAt, j.UpdatedAt);
+    private async Task<JobDto> ToDtoAsync(Job job, CancellationToken ct) => ToDto(await jobService.ToViewAsync(job, ct));
+
+    private static JobDto ToDto(JobView view)
+    {
+        var j = view.Job;
+        return new JobDto(
+            j.Id, j.JobNumber, j.CustomerId, j.VehicleId, j.PrimaryMechanicId, j.SecondaryMechanicId, j.Status,
+            j.MileageAtIntake, j.CustomerComplaint, j.AdvisorNotes, j.PromisedAt, j.CustomerWaiting, j.Source,
+            j.Overnight, j.OvernightNote, j.IsWarrantyReturn, j.ParentJobId,
+            j.CancellationReason, j.DeletionReason, j.CreatedAt, j.UpdatedAt,
+            view.CustomerDisplayName, view.VehicleDisplay, view.PrimaryMechanicName, view.SecondaryMechanicName);
+    }
 
     private static JobHistoryEntryDto ToHistoryDto(JobHistoryEntry h) => new(
         h.Id, h.ActorId, h.ActorName, h.ActorRole, h.EventType, h.Summary, h.Detail, h.CreatedAt);

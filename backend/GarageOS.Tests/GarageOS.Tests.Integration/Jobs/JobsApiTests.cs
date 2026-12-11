@@ -62,9 +62,28 @@ public class JobsApiTests(IntegrationTestFixture fixture)
         var client = fixture.CreateClient();
 
         var job = await CreateJobViaApiAsync(client, token, customer.Id, vehicle.Id);
+        var next = await CreateJobViaApiAsync(client, token, customer.Id, vehicle.Id);
 
         Assert.Equal(JobStatuses.CheckedIn, job.Status);
-        Assert.StartsWith("J-", job.JobNumber);
+        // Strengthened (P2-WP6 brief): the exact format and sequence, not just the prefix.
+        Assert.Equal("J-000001", job.JobNumber);
+        Assert.Equal("J-000002", next.JobNumber);
+    }
+
+    [Fact]
+    public async Task Create_ParallelRequests_AllocateDistinctConsecutiveJobNumbers()
+    {
+        await fixture.ResetDatabaseAsync();
+        var (token, garageId, _) = await SeedAuthenticatedUserAsync();
+        var customer = await ResourceSeedHelpers.SeedCustomerAsync(fixture, garageId);
+        var vehicle = await ResourceSeedHelpers.SeedVehicleAsync(fixture, garageId, customer.Id);
+        const int n = 8;
+
+        var jobs = await Task.WhenAll(Enumerable.Range(0, n)
+            .Select(_ => CreateJobViaApiAsync(fixture.CreateClient(), token, customer.Id, vehicle.Id)));
+
+        var numbers = jobs.Select(j => j.JobNumber).OrderBy(x => x, StringComparer.Ordinal).ToList();
+        Assert.Equal(Enumerable.Range(1, n).Select(i => $"J-{i:D6}").ToList(), numbers);
     }
 
     [Fact]
@@ -192,6 +211,8 @@ public class JobsApiTests(IntegrationTestFixture fixture)
         var mechanic = await ResourceSeedHelpers.SeedUserAsync(fixture, garageId, "mechanic");
         var tokenService = fixture.Services.GetRequiredService<ITokenService>();
         var mechanicToken = TestJwtTokenFactory.CreateGarageTenantToken(tokenService, mechanic, "Test Garage");
+        // D3: assigned, so the ROLE rule (dispatch is not a mechanic action) is what refuses.
+        await ResourceSeedHelpers.AssignMechanicAsync(fixture, garageId, job.Id, mechanic.Id);
 
         var request = Authorized(HttpMethod.Post, $"/api/v1/jobs/{job.Id}/status-transitions", mechanicToken);
         request.Content = JsonContent.Create(new TransitionJobStatusRequest(JobStatuses.EstimatePending, null));

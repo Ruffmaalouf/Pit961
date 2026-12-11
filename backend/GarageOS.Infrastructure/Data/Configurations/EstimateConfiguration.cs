@@ -16,9 +16,15 @@ public sealed class EstimateConfiguration : IEntityTypeConfiguration<Estimate>
         builder.Property(e => e.TaxAmount).HasPrecision(12, 2);
         builder.Property(e => e.DiscountAmount).HasPrecision(12, 2);
         builder.Property(e => e.Total).HasPrecision(12, 2);
+        // Fix round: the percent behind DiscountAmount (0..100, up to 4 decimals).
+        builder.Property(e => e.DiscountPercent).HasPrecision(7, 4);
 
-        builder.ToTable(t => t.HasCheckConstraint("ck_estimates_status",
-            "status IN ('draft','sent','pending_owner_approval','approved','partially_approved','rejected','superseded')"));
+        builder.ToTable(t =>
+        {
+            t.HasCheckConstraint("ck_estimates_status",
+                "status IN ('draft','sent','pending_owner_approval','approved','partially_approved','rejected','superseded')");
+            t.HasCheckConstraint("ck_estimates_discount_percent", "discount_percent >= 0 AND discount_percent <= 100");
+        });
 
         // P2-WP4: Postgres's built-in xmin system column as an EF Core concurrency token,
         // same pattern/rationale as JobConfiguration.cs -- Estimate now has genuinely

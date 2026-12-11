@@ -43,68 +43,200 @@ using System.Text.RegularExpressions;
 /// </summary>
 public class AuthorizationAttributeMisuseTests
 {
-    // Deliberately NOT anchored on a literal '[' immediately before "Authorize" or a
-    // literal ']' immediately after its closing paren (round-2 Finding 2: that adjacency
-    // requirement is exactly what a stacked attribute list --
-    // [HttpPost(...), Authorize(Policy = "...")] -- fails to satisfy, since another
-    // attribute's text sits between the opening '[' and "Authorize"). Matching is instead
-    // scoped by running this pattern against the MASKED text (see class doc comment),
-    // which is what actually distinguishes a real attribute application from the same
-    // text appearing in a comment or string literal.
-    private static readonly Regex AuthorizeWithPolicyPattern =
-        new(@"\bAuthorize\s*\(\s*Policy\s*=\s*(?<arg>[^,\)\]]+?)\s*\)", RegexOptions.Compiled);
+    // Matches the START of an authorization attribute/option application in MASKED text:
+    //   [Authorize(...)], [Authorize(Policy = "x")], [HttpPost, Authorize("x")] (stacked),
+    //   new AuthorizeAttribute("x"). The lookbehind ([ or , before the name, or "new ") keeps
+    //   ordinary method declarations/calls that merely contain the word out of scope. Matching on
+    //   the masked text is what separates a real application from the same words in a comment or
+    //   string literal (see the class doc comment).
+    private static readonly Regex AuthorizeApplicationPattern =
+        new(@"(?:(?<=[\[,]\s*)|(?<=\bnew\s+))Authorize(?:Attribute)?\s*\(", RegexOptions.Compiled);
+
+    // The minimal-API form: endpoint.RequireAuthorization(...).
+    private static readonly Regex RequireAuthorizationCallPattern =
+        new(@"\.\s*RequireAuthorization\s*\(", RegexOptions.Compiled);
+
+    private static readonly Regex NamedArgumentPattern =
+        new(@"^\s*(?<name>[A-Za-z_]\w*)\s*=(?!=)\s*(?<value>.*)$", RegexOptions.Compiled | RegexOptions.Singleline);
 
     private static readonly HashSet<string> AllowedLiteralPolicyNames =
         new(StringComparer.Ordinal) { "\"GarageTenant\"", "\"PlatformAdminOnly\"" };
+
+    /// <summary>A scan of the real API project must see at least this many policy-bearing
+    /// applications (8 controllers + AuthController.Me today); fewer means the scan is not really
+    /// looking at the code.</summary>
+    private const int MinimumPolicyApplicationsInApi = 8;
 
     [Fact]
     public void EveryAuthorizePolicyAttributeUsesOnlyAnAlreadyApprovedLiteralPolicyName()
     {
         var backendDir = FindBackendDirectory();
-        var violations = new List<string>();
-
         var dir = Path.Combine(backendDir, "GarageOS.Api");
-        if (Directory.Exists(dir))
+        SourceScanUtilities.RequireProjectDirectory(dir);
+
+        var violations = new List<string>();
+        var filesVisited = 0;
+        var policyApplications = 0;
+
+        foreach (var file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
         {
-            foreach (var file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
+            var normalized = file.Replace('\\', '/');
+            if (normalized.Contains("/obj/") || normalized.Contains("/bin/"))
+                continue;
+
+            filesVisited++;
+            var result = Analyze(File.ReadAllText(file));
+            policyApplications += result.PolicyApplications;
+            violations.AddRange(result.Violations.Select(v => $"{normalized}:{v}"));
+        }
+
+        Assert.True(filesVisited >= 15, $"Only {filesVisited} file(s) were scanned in GarageOS.Api; the scan proves nothing.");
+        Assert.True(policyApplications >= MinimumPolicyApplicationsInApi,
+            $"Only {policyApplications} policy-bearing authorization application(s) were found in GarageOS.Api " +
+            $"(expected at least {MinimumPolicyApplicationsInApi}); the scan is not seeing the real attributes.");
+        Assert.True(violations.Count == 0,
+            "Every authorization policy reference in GarageOS.Api -- [Authorize(\"X\")], "
+            + "[Authorize(Policy = \"X\")] in any argument position, new AuthorizeAttribute(...), and "
+            + ".RequireAuthorization(...) -- must use one of the two already-approved WP-4 literal policy "
+            + "names (\"GarageTenant\", \"PlatformAdminOnly\") directly. \"DiscountLimit\"/"
+            + "\"EstimateApprovalThreshold\" must only be invoked via IBusinessRuleAuthorizer, never "
+            + "attached to a controller action or endpoint, however indirectly referenced or stacked. "
+            + "Violating usage(s): " + string.Join(", ", violations));
+    }
+
+    // ---- The analyzer itself, proven against synthetic source -------------------------------
+
+    [Theory]
+    [InlineData("[Authorize(Policy = \"GarageTenant\")]")]
+    [InlineData("[Authorize(Policy = \"PlatformAdminOnly\")]")]
+    [InlineData("[Authorize(\"GarageTenant\")]")]
+    [InlineData("[Authorize(Roles = \"owner\", Policy = \"GarageTenant\")]")]
+    [InlineData("[Authorize]")]
+    [InlineData("[Authorize(Roles = \"owner\")]")]
+    [InlineData("[HttpPost(\"a\"), Authorize(Policy = \"GarageTenant\")]")]
+    [InlineData("app.MapGet(\"/x\", () => 1).RequireAuthorization();")]
+    [InlineData("app.MapGet(\"/x\", () => 1).RequireAuthorization(\"GarageTenant\");")]
+    [InlineData("// [Authorize(Policy = \"DiscountLimit\")]")]
+    [InlineData("var s = \"[Authorize(\\\"DiscountLimit\\\")]\";")]
+    [InlineData("/* app.MapGet().RequireAuthorization(\"DiscountLimit\") */")]
+    public void Analyzer_AcceptsApprovedOrIrrelevantUsages(string source)
+    {
+        Assert.Empty(Analyze(source).Violations);
+    }
+
+    [Theory]
+    [InlineData("[Authorize(Policy = \"DiscountLimit\")]")]
+    [InlineData("[Authorize(\"DiscountLimit\")]")]                                      // positional form
+    [InlineData("[Authorize(\"EstimateApprovalThreshold\")]")]
+    [InlineData("[Authorize(Roles = \"owner\", Policy = \"DiscountLimit\")]")]           // Policy not the first argument
+    [InlineData("[Authorize(AuthenticationSchemes = \"Bearer\", Policy = SomeNames.X)]")]
+    [InlineData("[Authorize(Policy = SomePolicyNames.DiscountLimit)]")]                  // constant indirection
+    [InlineData("[HttpPost(\"approve\"), Authorize(\"DiscountLimit\")]")]                  // stacked + positional
+    [InlineData("[Authorize(Policy=\"GarageTenant\"+\"X\")]")]                           // computed value
+    [InlineData("var a = new AuthorizeAttribute(\"DiscountLimit\");")]
+    [InlineData("app.MapPost(\"/x\", h).RequireAuthorization(\"DiscountLimit\");")]
+    [InlineData("app.MapPost(\"/x\", h).RequireAuthorization(\"GarageTenant\", \"EstimateApprovalThreshold\");")]
+    [InlineData("app.MapPost(\"/x\", h).RequireAuthorization(PolicyNames.Discount);")]
+    [InlineData("app.MapPost(\"/x\", h).RequireAuthorization(p => p.RequireRole(\"owner\"));")] // cannot be verified, so flagged
+    public void Analyzer_FlagsUnapprovedPolicyUsages(string source)
+    {
+        Assert.NotEmpty(Analyze(source).Violations);
+    }
+
+    [Fact]
+    public void Analyzer_CountsPolicyBearingApplications()
+    {
+        const string source = "[Authorize(Policy = \"GarageTenant\")] class A {} [Authorize(\"GarageTenant\")] class B {} [Authorize] class C {}";
+
+        Assert.Equal(2, Analyze(source).PolicyApplications);
+    }
+
+    private static (int PolicyApplications, List<string> Violations) Analyze(string text)
+    {
+        var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
+        var violations = new List<string>();
+        var policyApplications = 0;
+
+        foreach (Match match in AuthorizeApplicationPattern.Matches(masked))
+        {
+            var args = ReadArguments(text, masked, match.Index + match.Length - 1);
+            var policyArgs = new List<string>();
+            var positionalSeen = false;
+            foreach (var (maskedArg, originalArg) in args)
             {
-                var normalized = file.Replace('\\', '/');
-                if (normalized.Contains("/obj/") || normalized.Contains("/bin/"))
-                    continue;
-
-                var text = File.ReadAllText(file);
-                var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
-
-                foreach (Match match in AuthorizeWithPolicyPattern.Matches(masked))
+                var named = NamedArgumentPattern.Match(maskedArg);
+                if (named.Success)
                 {
-                    // The masked text tells us WHETHER this is a real (non-comment,
-                    // non-string-literal) attribute application and WHERE it sits, but its
-                    // "arg" capture is blanked-out if the argument itself is a string
-                    // literal -- so the actual policy-name text is read back from the
-                    // ORIGINAL text at the same indices (masking never changes length or
-                    // shifts positions).
-                    var argGroup = match.Groups["arg"];
-                    var argOriginal = text.Substring(argGroup.Index, argGroup.Length);
-                    var arg = Regex.Replace(argOriginal, @"\s+", " ").Trim();
-
-                    if (!AllowedLiteralPolicyNames.Contains(arg))
+                    if (named.Groups["name"].Value == "Policy")
                     {
-                        var lineNum = CountLines(text, match.Index);
-                        violations.Add($"{normalized}:{lineNum}: [Authorize(Policy = {arg})]");
+                        policyArgs.Add(Normalize(originalArg[(originalArg.IndexOf('=') + 1)..]));
                     }
+                }
+                else if (!positionalSeen && !string.IsNullOrWhiteSpace(maskedArg))
+                {
+                    positionalSeen = true; // AuthorizeAttribute(string policy): the first positional is the policy
+                    policyArgs.Add(Normalize(originalArg));
+                }
+            }
+
+            policyApplications += policyArgs.Count;
+            foreach (var arg in policyArgs.Where(a => !AllowedLiteralPolicyNames.Contains(a)))
+            {
+                violations.Add($"{CountLines(text, match.Index)}: Authorize policy {arg}");
+            }
+        }
+
+        foreach (Match match in RequireAuthorizationCallPattern.Matches(masked))
+        {
+            var args = ReadArguments(text, masked, match.Index + match.Length - 1);
+            foreach (var (_, originalArg) in args.Where(a => !string.IsNullOrWhiteSpace(a.Masked)))
+            {
+                policyApplications++;
+                var arg = Normalize(originalArg);
+                if (!AllowedLiteralPolicyNames.Contains(arg))
+                {
+                    violations.Add($"{CountLines(text, match.Index)}: RequireAuthorization({arg})");
                 }
             }
         }
 
-        Assert.True(violations.Count == 0,
-            "Every [Authorize(Policy = ...)] attribute in GarageOS.Api must reference one "
-            + "of the two already-approved WP-4 literal policy names (\"GarageTenant\", "
-            + "\"PlatformAdminOnly\") directly -- \"DiscountLimit\"/\"EstimateApprovalThreshold\" "
-            + "must only be invoked via IBusinessRuleAuthorizer, never attached to a "
-            + "controller action, however indirectly referenced, however it is stacked "
-            + "alongside other attributes. Violating usage(s): "
-            + string.Join(", ", violations));
+        return (policyApplications, violations);
     }
+
+    /// <summary>Splits the balanced argument list that opens at <paramref name="openParen"/> into its
+    /// top-level comma-separated arguments (masked + original text of each, same indices).</summary>
+    private static List<(string Masked, string Original)> ReadArguments(string text, string masked, int openParen)
+    {
+        var args = new List<(string, string)>();
+        var depth = 0;
+        var argStart = openParen + 1;
+        for (var i = openParen; i < masked.Length; i++)
+        {
+            var c = masked[i];
+            if (c is '(' or '[' or '{')
+            {
+                depth++;
+            }
+            else if (c is ')' or ']' or '}')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    args.Add((masked[argStart..i], text[argStart..i]));
+                    return args;
+                }
+            }
+            else if (c == ',' && depth == 1)
+            {
+                args.Add((masked[argStart..i], text[argStart..i]));
+                argStart = i + 1;
+            }
+        }
+
+        throw new InvalidOperationException("Unbalanced parentheses while reading an authorization argument list.");
+    }
+
+    private static string Normalize(string argument) => Regex.Replace(argument, @"\s+", " ").Trim();
 
     private static int CountLines(string text, int index) =>
         text[..index].Count(c => c == '\n') + 1;

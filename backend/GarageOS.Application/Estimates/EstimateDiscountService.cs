@@ -1,5 +1,6 @@
 using GarageOS.Application.Abstractions;
 using GarageOS.Application.Common;
+using GarageOS.Domain.Common;
 
 namespace GarageOS.Application.Estimates;
 
@@ -12,14 +13,32 @@ namespace GarageOS.Application.Estimates;
 public sealed class EstimateDiscountService(
     IEstimateMutationRepository estimates,
     IBusinessRuleAuthorizer businessRuleAuthorizer,
-    ICurrentTenant currentTenant)
+    ICurrentTenant currentTenant,
+    IGarageProfileQueryRepository garageSettings)
 {
+    /// <summary>D6: the user-facing 403 message when a manager exceeds the garage's cap --
+    /// names the garage's actual cap (e.g. "15", "12.5").</summary>
+    public static string ExceedsManagerCapMessage(decimal capPercent) =>
+        $"Managers can apply a discount of at most {capPercent.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}%.";
+
     public async Task<ApplyDiscountResult> ApplyDiscountAsync(
         Guid estimateId, decimal discountPercent, CancellationToken ct = default)
     {
+        // Only Owner and Manager may discount (D9: accountant is view-only; D3: a mechanic has
+        // no access to estimates) -- 403 before any lookup, so no other role can tell an
+        // unknown estimate from a submitted one through this endpoint.
+        RequestValidation.EnsureRole(currentTenant, RoleSets.OwnerManager, "Estimate.ApplyDiscount");
+
         if (discountPercent < 0)
         {
             return ApplyDiscountResult.Failure("Discount percent must not be negative.");
+        }
+
+        // Upper bound: a discount above 100% would drive Total negative (and an absurd value
+        // overflows decimal/numeric(12,2) -> 500). Owner is "unrestricted" only up to 100%.
+        if (discountPercent > 100m)
+        {
+            return ApplyDiscountResult.Failure("Discount percent must not exceed 100.");
         }
 
         var estimate = await estimates.FindByIdAsync(estimateId, ct);
@@ -55,21 +74,34 @@ public sealed class EstimateDiscountService(
                 "This estimate has already been submitted and can no longer be discounted directly. Create a new revision to change pricing.");
         }
 
-        var outcome = await businessRuleAuthorizer.AuthorizeDiscountAsync(estimate.GarageId, discountPercent, ct);
+        // D6: the manager cap is the caller garage's stored setting (default 15.00), passed
+        // into the single DiscountLimitHandler evaluation -- never a constant.
+        var rules = await garageSettings.GetBusinessRulesAsync(ct);
+        var outcome = await businessRuleAuthorizer.AuthorizeDiscountAsync(
+            estimate.GarageId, discountPercent, rules.DiscountLimitPercent, ct);
         if (!outcome.Succeeded)
         {
             // Every DiscountLimitHandler failure reason (tenant_mismatch,
             // role_not_permitted, exceeds_manager_cap) is a hard deny here -- unlike
-            // EstimateApprovalService, DiscountLimitHandler has no "soft" outcome.
-            return ApplyDiscountResult.Denied(outcome.FailureReason!);
+            // EstimateApprovalService, DiscountLimitHandler has no "soft" outcome. The cap
+            // breach gets a user-facing message naming the garage's actual cap (D6); the other
+            // reasons keep their existing machine-readable text.
+            return ApplyDiscountResult.Denied(outcome.FailureReason == "exceeds_manager_cap"
+                ? ExceedsManagerCapMessage(rules.DiscountLimitPercent)
+                : outcome.FailureReason!);
         }
 
-        var discountAmount = Math.Round(estimate.Subtotal * discountPercent / 100m, 2);
-        var newTotal = estimate.Subtotal - discountAmount + estimate.TaxAmount;
+        // Fix round (QA M4): the shared rounding rule (MoneyRounding -- away-from-zero, the
+        // same mode as the line totals). The percent is stored (4 dp, the column's scale) so
+        // an invoice for a partially approved estimate can apply it to the approved lines.
+        var storedPercent = decimal.Round(discountPercent, 4, MidpointRounding.AwayFromZero);
+        var discountAmount = MoneyRounding.Discount(estimate.Subtotal, storedPercent);
+        var newTotal = MoneyRounding.Total(estimate.Subtotal, discountAmount, estimate.TaxAmount);
 
         try
         {
-            await estimates.UpdateDiscountAsync(estimateId, discountAmount, newTotal, ct);
+            await estimates.UpdateDiscountAsync(
+                estimateId, estimate.Subtotal, storedPercent, discountAmount, newTotal, ct);
         }
         catch (EstimateConcurrencyConflictException)
         {

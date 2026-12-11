@@ -18,17 +18,21 @@ using System.Text.RegularExpressions;
 /// </summary>
 public class JobMutationBoundaryTests
 {
+    // P2-WP7 fix: raw SQL only ever appears INSIDE a string literal, so these run against
+    // SourceScanUtilities.MaskCommentsOnly (literal content kept), not the fully masked text
+    // where they could never match -- see RawSqlScanRegressionTests.
+    private static readonly Regex[] RawSqlPatterns = SourceScanUtilities.RawSqlWritePatterns("jobs", "job_history");
+
     private static readonly Regex[] BypassPatterns =
     {
         new(@"\bJobs\s*\.\s*Update(Range)?\s*\(", RegexOptions.Compiled),
         new(@"Set<\s*Job\s*>\s*\(\s*\)\s*\.\s*Update", RegexOptions.Compiled),
-        new(@"UPDATE\s+jobs\s+SET", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+        // Raw-SQL write patterns moved to RawSqlPatterns above (scanned against comment-only-masked text).
         new(@"\bJobs\s*\.\s*Attach(Range)?\s*\(", RegexOptions.Compiled),
         new(@"Set<\s*Job\s*>\s*\(\s*\)\s*\.\s*Attach", RegexOptions.Compiled),
 
         new(@"\bJobHistory\s*\.\s*Update(Range)?\s*\(", RegexOptions.Compiled),
         new(@"Set<\s*JobHistoryEntry\s*>\s*\(\s*\)\s*\.\s*Update", RegexOptions.Compiled),
-        new(@"UPDATE\s+job_history\s+SET", RegexOptions.Compiled | RegexOptions.IgnoreCase),
         new(@"\bJobHistory\s*\.\s*Attach(Range)?\s*\(", RegexOptions.Compiled),
         new(@"Set<\s*JobHistoryEntry\s*>\s*\(\s*\)\s*\.\s*Attach", RegexOptions.Compiled),
 
@@ -89,11 +93,12 @@ public class JobMutationBoundaryTests
         var backendDir = FindBackendDirectory();
         var violations = new List<string>();
 
-        foreach (var (normalized, text) in ScanFiles(backendDir))
+        foreach (var (normalized, text) in SourceScanUtilities.RequireSaneScan(ScanFiles(backendDir).ToList(), backendDir, AllowedRelativePath))
         {
             var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
 
-            if (BypassPatterns.Any(p => p.IsMatch(masked)))
+            if (BypassPatterns.Any(p => p.IsMatch(masked))
+                || RawSqlPatterns.Any(p => p.IsMatch(SourceScanUtilities.MaskCommentsOnly(text))))
             {
                 violations.Add($"{normalized} (mutation bypass pattern)");
             }
@@ -124,7 +129,7 @@ public class JobMutationBoundaryTests
         var backendDir = FindBackendDirectory();
         var violations = new List<string>();
 
-        foreach (var (normalized, text) in ScanFiles(backendDir))
+        foreach (var (normalized, text) in SourceScanUtilities.RequireSaneScan(ScanFiles(backendDir).ToList(), backendDir, AllowedRelativePath))
         {
             var masked = SourceScanUtilities.MaskLiteralsAndComments(text);
 
@@ -163,7 +168,7 @@ public class JobMutationBoundaryTests
         foreach (var projectDir in ScannedProjectDirs)
         {
             var dir = Path.Combine(backendDir, projectDir);
-            if (!Directory.Exists(dir)) continue;
+            SourceScanUtilities.RequireProjectDirectory(dir);
 
             foreach (var file in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
             {

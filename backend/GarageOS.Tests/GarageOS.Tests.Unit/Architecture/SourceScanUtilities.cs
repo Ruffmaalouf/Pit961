@@ -107,7 +107,140 @@ namespace GarageOS.Tests.Unit.Architecture;
 /// </summary>
 internal static class SourceScanUtilities
 {
-    public static string MaskLiteralsAndComments(string text)
+    /// <summary>Minimum number of production source files each scanned project must contribute
+    /// (Migrations/obj/bin excluded, the suite's own allowed file included in the count).
+    /// Deliberately well below the real counts (22/65/25/56 when written) so ordinary growth or
+    /// small refactors never trip it, but a renamed/moved/missing project folder -- which would
+    /// make a scan pass vacuously -- always does.</summary>
+    private static readonly IReadOnlyDictionary<string, int> MinimumFilesPerProject = new Dictionary<string, int>
+    {
+        ["GarageOS.Api"] = 15,
+        ["GarageOS.Application"] = 40,
+        ["GarageOS.Domain"] = 15,
+        ["GarageOS.Infrastructure"] = 35,
+    };
+
+    /// <summary>A scanned project directory that does not exist is a broken test, never "nothing
+    /// to scan".</summary>
+    public static void RequireProjectDirectory(string dir)
+    {
+        if (!Directory.Exists(dir))
+        {
+            throw new InvalidOperationException(
+                $"Architecture scan expected the source folder '{dir}' to exist but it does not. " +
+                "The scan would have passed vacuously; fix the folder path rather than skipping it.");
+        }
+    }
+
+    /// <summary>
+    /// Guards an architecture scan against passing vacuously: every scanned project must have
+    /// contributed a sane minimum number of files, and each file the suite itself allows to hold
+    /// the guarded behaviour (its sole-writer repository, etc.) must exist on disk -- otherwise a
+    /// rename would turn "only X may write" into "nobody was checked". Returns the same list.
+    /// </summary>
+    public static IReadOnlyList<(string Normalized, string Text)> RequireSaneScan(
+        IReadOnlyList<(string Normalized, string Text)> scanned, string backendDir, params string[] allowedRelativePaths)
+    {
+        foreach (var (project, minimum) in MinimumFilesPerProject)
+        {
+            var count = scanned.Count(f => f.Normalized.Contains($"/{project}/", StringComparison.Ordinal));
+            Assert.True(count >= minimum,
+                $"Architecture scan visited only {count} file(s) in {project} (expected at least {minimum}); " +
+                "the scanned folder moved or was emptied, so this scan proves nothing.");
+        }
+
+        foreach (var allowed in allowedRelativePaths)
+        {
+            Assert.True(File.Exists(Path.Combine(backendDir, allowed)),
+                $"The suite's allowed file '{allowed}' does not exist; the scan would trivially pass. " +
+                "Update the suite's AllowedRelativePath if the file was moved or renamed.");
+        }
+
+        return scanned;
+    }
+
+    public static string MaskLiteralsAndComments(string text) => Mask(text, keepLiteralContent: false);
+
+    /// <summary>
+    /// P2-WP6/WP7 fix: masks ONLY comments (same literal-aware walk, so a "//" inside a string
+    /// such as a URL is never mistaken for a comment), leaving string/char literal CONTENT
+    /// intact. Raw-SQL bypass patterns (e.g. <c>UPDATE customers SET</c>,
+    /// <c>DELETE FROM jobs</c>, <c>INSERT INTO garages</c>) only ever occur INSIDE a string
+    /// literal passed to ExecuteSqlRaw/FromSql/SqlQuery -- so scanning them against
+    /// <see cref="MaskLiteralsAndComments"/>'s output (where literal content is blanked) could
+    /// never match anything. Proven by RawSqlScanRegressionTests before this method existed.
+    /// Boundary tests run their raw-SQL patterns against this output and keep running their
+    /// code-shape patterns against the fully masked text. Same length as the input.
+    /// </summary>
+    public static string MaskCommentsOnly(string text) => Mask(text, keepLiteralContent: true);
+
+    /// <summary>
+    /// Raw-SQL write patterns for the given snake_case table names: <c>UPDATE t SET</c>
+    /// (optionally quoted / aliased) and <c>DELETE FROM t</c>. Run these against
+    /// <see cref="MaskCommentsOnly"/>'s output -- never against the fully masked text, where
+    /// they can never match. <c>\b</c> after the table name keeps e.g. <c>jobs</c> from
+    /// matching <c>job_parts</c>/<c>job_history</c> and <c>garage_sequences</c> from matching
+    /// anything guarded.
+    /// </summary>
+    public static System.Text.RegularExpressions.Regex[] RawSqlWritePatterns(params string[] tables) =>
+        tables.SelectMany(t => new[]
+        {
+            SqlRegex($@"\bUPDATE\s+(ONLY\s+)?{Table(t)}(\s+(AS\s+)?\w+)?\s+SET\b"),
+            SqlRegex($@"\bDELETE\s+FROM\s+(ONLY\s+)?{Table(t)}"),
+            // Fix round (Security L): MERGE INTO t ... and TRUNCATE [TABLE] [ONLY] a, t, ...
+            SqlRegex($@"\bMERGE\s+INTO\s+(ONLY\s+)?{Table(t)}"),
+            SqlRegex($@"\bTRUNCATE\s+(TABLE\s+)?(ONLY\s+)?([\w""\\.]+\s*,\s*)*{Table(t)}"),
+        }).ToArray();
+
+    /// <summary>Fix round: the raw-SQL <c>INSERT INTO t</c> pattern (same table shape rules as
+    /// <see cref="RawSqlWritePatterns"/>), shared by the suites that guard row creation.</summary>
+    public static System.Text.RegularExpressions.Regex RawSqlInsertPattern(params string[] tables) =>
+        SqlRegex($@"\bINSERT\s+INTO\s+(ONLY\s+)?{Table("(" + string.Join("|", tables) + ")")}");
+
+    /// <summary>
+    /// A guarded table reference inside SQL text: an optional <c>public.</c> schema prefix
+    /// (fix round, Security L -- previously <c>UPDATE public.jobs SET</c> slipped through), each
+    /// part optionally double-quoted (<c>"public"."jobs"</c>; written <c>\"</c> in a regular C#
+    /// string or doubled <c>""</c> inside
+    /// a C# verbatim string), and a negative look-ahead so <c>jobs</c> never matches
+    /// <c>job_parts</c>/<c>jobs_archive</c>.
+    /// </summary>
+    private static string Table(string table) =>
+        $@"((\\?""){{0,2}}public(\\?""){{0,2}}\s*\.\s*)?(\\?""){{0,2}}{table}(\\?""){{0,2}}(?!\w)";
+
+    private static System.Text.RegularExpressions.Regex SqlRegex(string pattern) =>
+        new(pattern, System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Fix round (Security L): EF change-tracker state written directly -- <c>Entry(x).State =</c>,
+    /// <c>Entry(x).Property(...).CurrentValue =</c> / <c>.IsModified =</c> (also through an
+    /// <c>var entry = db.Entry(x)</c> variable). Any of these turns an untracked/foreign object
+    /// into a tracked write without an <c>Update(</c>/<c>Attach(</c> call, so the per-entity
+    /// boundary scans could not see it. Detected per file on the FULLY masked text: the file
+    /// calls <c>Entry(</c>/<c>Entry&lt;T&gt;(</c> AND assigns State/CurrentValue/IsModified
+    /// (<c>==</c> comparisons are not assignments).
+    /// </summary>
+    public static bool WritesChangeTrackerState(string maskedText) =>
+        EntryCallPattern.IsMatch(maskedText) && TrackerStateAssignmentPattern.IsMatch(maskedText);
+
+    private static readonly System.Text.RegularExpressions.Regex EntryCallPattern =
+        new(@"\bEntry\s*(<[^;()]*>)?\s*\(", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex TrackerStateAssignmentPattern =
+        new(@"\.\s*(State|CurrentValue|IsModified)\s*=(?!=)", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>Fix round (Security L): EF bulk writes (<c>ExecuteUpdate[Async]</c> /
+    /// <c>ExecuteDelete[Async]</c>) bypass the change tracker, xmin and every repository rule.
+    /// Run against the fully masked text.</summary>
+    public static readonly System.Text.RegularExpressions.Regex BulkWritePattern =
+        new(@"\.\s*Execute(Update|Delete)(Async)?\s*\(", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    // Appends one character of literal CONTENT: blanked (newlines kept) when masking
+    // literals, verbatim when only comments are being masked.
+    private static void AppendLiteral(System.Text.StringBuilder sb, char original, bool keep) =>
+        sb.Append(keep || original == '\n' ? original : ' ');
+
+    private static string Mask(string text, bool keepLiteralContent)
     {
         var sb = new System.Text.StringBuilder(text.Length);
         var i = 0;
@@ -172,7 +305,7 @@ internal static class SourceScanUtilities
                 var delimEnd = i + rawDollarCount + rawQuoteCount;
                 for (var k = i; k < delimEnd; k++) sb.Append(text[k]);
                 i = delimEnd;
-                i = ConsumeRawStringBody(text, sb, i, n, interpolated: rawInterpolated, rawQuoteCount);
+                i = ConsumeRawStringBody(text, sb, i, n, interpolated: rawInterpolated, rawQuoteCount, keepLiteralContent);
                 continue;
             }
 
@@ -186,7 +319,7 @@ internal static class SourceScanUtilities
                 var quoteIndex = isVerbatim ? i + 1 : i + 2;
                 for (var k = i; k <= quoteIndex; k++) sb.Append(text[k]);
                 i = quoteIndex + 1;
-                i = ConsumeStringBody(text, sb, i, n, verbatim: true, interpolated: interpolated);
+                i = ConsumeStringBody(text, sb, i, n, verbatim: true, interpolated: interpolated, keepLiteralContent);
                 continue;
             }
 
@@ -197,7 +330,7 @@ internal static class SourceScanUtilities
                 var quoteIndex = isInterp ? i + 1 : i;
                 for (var k = i; k <= quoteIndex; k++) sb.Append(text[k]);
                 i = quoteIndex + 1;
-                i = ConsumeStringBody(text, sb, i, n, verbatim: false, interpolated: isInterp);
+                i = ConsumeStringBody(text, sb, i, n, verbatim: false, interpolated: isInterp, keepLiteralContent);
                 continue;
             }
 
@@ -206,7 +339,7 @@ internal static class SourceScanUtilities
             {
                 sb.Append('\'');
                 i++;
-                i = ConsumeCharBody(text, sb, i, n);
+                i = ConsumeCharBody(text, sb, i, n, keepLiteralContent);
                 continue;
             }
 
@@ -224,7 +357,7 @@ internal static class SourceScanUtilities
     // literal). depth 0 == literal text (mask); depth > 0 == inside a `{ }` interpolation
     // hole (real code -- leave unmasked, but still recurse into any nested string/char
     // literal so ITS content is masked).
-    private static int ConsumeStringBody(string text, System.Text.StringBuilder sb, int i, int n, bool verbatim, bool interpolated)
+    private static int ConsumeStringBody(string text, System.Text.StringBuilder sb, int i, int n, bool verbatim, bool interpolated, bool keep)
     {
         var depth = 0;
 
@@ -237,14 +370,16 @@ internal static class SourceScanUtilities
                 if (interpolated && ch == '{' && i + 1 < n && text[i + 1] == '{')
                 {
                     // Literal "{{" -- an escaped brace in the template text, not a hole.
-                    sb.Append(' ').Append(' ');
+                    AppendLiteral(sb, text[i], keep);
+                    AppendLiteral(sb, text[i + 1], keep);
                     i += 2;
                     continue;
                 }
                 if (interpolated && ch == '}' && i + 1 < n && text[i + 1] == '}')
                 {
                     // Literal "}}" -- an escaped brace in the template text.
-                    sb.Append(' ').Append(' ');
+                    AppendLiteral(sb, text[i], keep);
+                    AppendLiteral(sb, text[i + 1], keep);
                     i += 2;
                     continue;
                 }
@@ -259,7 +394,8 @@ internal static class SourceScanUtilities
                 }
                 if (!verbatim && ch == '\\' && i + 1 < n)
                 {
-                    sb.Append(' ').Append(' ');
+                    AppendLiteral(sb, text[i], keep);
+                    AppendLiteral(sb, text[i + 1], keep);
                     i += 2;
                     continue;
                 }
@@ -267,7 +403,8 @@ internal static class SourceScanUtilities
                 {
                     if (verbatim && i + 1 < n && text[i + 1] == '"')
                     {
-                        sb.Append(' ').Append(' ');
+                        AppendLiteral(sb, text[i], keep);
+                        AppendLiteral(sb, text[i + 1], keep);
                         i += 2;
                         continue;
                     }
@@ -281,7 +418,7 @@ internal static class SourceScanUtilities
                     sb.Append('\n');
                     return i + 1;
                 }
-                sb.Append(ch == '\n' ? '\n' : ' ');
+                AppendLiteral(sb, ch, keep);
                 i++;
                 continue;
             }
@@ -319,7 +456,7 @@ internal static class SourceScanUtilities
                 i++;
                 continue;
             }
-            if (TryConsumeNestedLiteralInHole(text, sb, ref i, n, ch))
+            if (TryConsumeNestedLiteralInHole(text, sb, ref i, n, ch, keep))
             {
                 continue;
             }
@@ -396,7 +533,7 @@ internal static class SourceScanUtilities
     // through the same TryConsumeNestedLiteralInHole dispatch ConsumeStringBody's hole
     // branch uses, so this stays in lockstep with KI-17's hole-aware fix and the two
     // security-reviewer-found nested-literal bypasses it also closed.
-    private static int ConsumeRawStringBody(string text, System.Text.StringBuilder sb, int i, int n, bool interpolated, int openingQuoteCount)
+    private static int ConsumeRawStringBody(string text, System.Text.StringBuilder sb, int i, int n, bool interpolated, int openingQuoteCount, bool keep)
     {
         var depth = 0;
 
@@ -433,7 +570,7 @@ internal static class SourceScanUtilities
                     // content, mask it like anything else in the literal's body.
                     for (var k = 0; k < runLength; k++)
                     {
-                        sb.Append(' ');
+                        sb.Append(keep ? '"' : ' ');
                     }
                     i = runEnd;
                     continue;
@@ -445,7 +582,7 @@ internal static class SourceScanUtilities
                     i++;
                     continue;
                 }
-                sb.Append(ch == '\n' ? '\n' : ' ');
+                AppendLiteral(sb, ch, keep);
                 i++;
                 continue;
             }
@@ -467,7 +604,7 @@ internal static class SourceScanUtilities
                 i++;
                 continue;
             }
-            if (TryConsumeNestedLiteralInHole(text, sb, ref i, n, ch))
+            if (TryConsumeNestedLiteralInHole(text, sb, ref i, n, ch, keep))
             {
                 continue;
             }
@@ -487,7 +624,7 @@ internal static class SourceScanUtilities
     // an ordinary live code character. Extracted here (KI-20) so a future fix to how
     // nested literals are detected/dispatched cannot accidentally apply to only one of the
     // two hole-bearing literal kinds.
-    private static bool TryConsumeNestedLiteralInHole(string text, System.Text.StringBuilder sb, ref int i, int n, char ch)
+    private static bool TryConsumeNestedLiteralInHole(string text, System.Text.StringBuilder sb, ref int i, int n, char ch, bool keep)
     {
         if (TryDetectRawStringStart(text, i, n, out var nestedDollarCount, out var nestedQuoteCount))
         {
@@ -505,7 +642,7 @@ internal static class SourceScanUtilities
             var delimEnd = i + nestedDollarCount + nestedQuoteCount;
             for (var k = i; k < delimEnd; k++) sb.Append(text[k]);
             i = delimEnd;
-            i = ConsumeRawStringBody(text, sb, i, n, interpolated: nestedRawInterpolated, nestedQuoteCount);
+            i = ConsumeRawStringBody(text, sb, i, n, interpolated: nestedRawInterpolated, nestedQuoteCount, keep);
             return true;
         }
 
@@ -518,7 +655,7 @@ internal static class SourceScanUtilities
             var quoteIndex = nestedVerbatim ? i + 1 : i + 2;
             for (var k = i; k <= quoteIndex; k++) sb.Append(text[k]);
             i = quoteIndex + 1;
-            i = ConsumeStringBody(text, sb, i, n, verbatim: true, interpolated: nestedInterpolated);
+            i = ConsumeStringBody(text, sb, i, n, verbatim: true, interpolated: nestedInterpolated, keep);
             return true;
         }
         var nestedInterp = ch == '$' && i + 1 < n && text[i + 1] == '"';
@@ -526,34 +663,35 @@ internal static class SourceScanUtilities
         {
             sb.Append(text[i]).Append(text[i + 1]);
             i += 2;
-            i = ConsumeStringBody(text, sb, i, n, verbatim: false, interpolated: true);
+            i = ConsumeStringBody(text, sb, i, n, verbatim: false, interpolated: true, keep);
             return true;
         }
         if (ch == '"')
         {
             sb.Append('"');
             i++;
-            i = ConsumeStringBody(text, sb, i, n, verbatim: false, interpolated: false);
+            i = ConsumeStringBody(text, sb, i, n, verbatim: false, interpolated: false, keep);
             return true;
         }
         if (ch == '\'')
         {
             sb.Append('\'');
             i++;
-            i = ConsumeCharBody(text, sb, i, n);
+            i = ConsumeCharBody(text, sb, i, n, keep);
             return true;
         }
 
         return false;
     }
 
-    private static int ConsumeCharBody(string text, System.Text.StringBuilder sb, int i, int n)
+    private static int ConsumeCharBody(string text, System.Text.StringBuilder sb, int i, int n, bool keep)
     {
         while (i < n)
         {
             if (text[i] == '\\' && i + 1 < n)
             {
-                sb.Append(' ').Append(' ');
+                AppendLiteral(sb, text[i], keep);
+                AppendLiteral(sb, text[i + 1], keep);
                 i += 2;
                 continue;
             }
@@ -567,7 +705,7 @@ internal static class SourceScanUtilities
                 sb.Append('\n');
                 return i + 1;
             }
-            sb.Append(' ');
+            AppendLiteral(sb, text[i], keep);
             i++;
         }
         return i;

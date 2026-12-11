@@ -33,9 +33,15 @@ public class JobPartsApiTests(IntegrationTestFixture fixture)
         return (token, garage.Id, user.Id);
     }
 
-    private async Task<string> SeedUserTokenAsync(Guid garageId, string role)
+    /// <param name="onJobId">D3: when the role is mechanic, assign the new user to this job as
+    /// primary mechanic, so the role rule -- not job scoping -- decides the outcome.</param>
+    private async Task<string> SeedUserTokenAsync(Guid garageId, string role, Guid? onJobId = null)
     {
         var user = await ResourceSeedHelpers.SeedUserAsync(fixture, garageId, role);
+        if (onJobId is { } jobId && role == "mechanic")
+        {
+            await ResourceSeedHelpers.AssignMechanicAsync(fixture, garageId, jobId, user.Id);
+        }
         var tokenService = fixture.Services.GetRequiredService<ITokenService>();
         return TestJwtTokenFactory.CreateGarageTenantToken(tokenService, user, "Test Garage");
     }
@@ -127,7 +133,7 @@ public class JobPartsApiTests(IntegrationTestFixture fixture)
         // QA-remediation (BLOCKER B1): pre-activate the Job (see JobActivationGate tests
         // below for the gate itself) so every OTHER test here isolates its own concern.
         var job = await ResourceSeedHelpers.SeedJobAsync(fixture, garageId, JobStatuses.InProgress);
-        var token = await SeedUserTokenAsync(garageId, role);
+        var token = await SeedUserTokenAsync(garageId, role, job.Id); // D3: assigned mechanic
         var client = fixture.CreateClient();
 
         var request = Authorized(HttpMethod.Post, "/api/v1/parts", token);
@@ -373,7 +379,7 @@ public class JobPartsApiTests(IntegrationTestFixture fixture)
         var job = await ResourceSeedHelpers.SeedJobAsync(fixture, garageId, JobStatuses.InProgress);
         var client = fixture.CreateClient();
         var part = await CreatePartViaApiAsync(client, ownerToken, job.Id);
-        var mechanicToken = await SeedUserTokenAsync(garageId, "mechanic");
+        var mechanicToken = await SeedUserTokenAsync(garageId, "mechanic", job.Id); // D3: assigned mechanic
 
         var request = Authorized(HttpMethod.Put, $"/api/v1/parts/{part.Id}", mechanicToken);
         request.Content = JsonContent.Create(new UpdateJobPartRequest("Sneaky rename", null, 99, 0m, 0m));
@@ -411,8 +417,11 @@ public class JobPartsApiTests(IntegrationTestFixture fixture)
 
     // ---- Status transitions: legal/illegal graph, Manager/Owner-only elevated branches --
 
+    /// <summary>D10 (replaces "StatusTransition_MechanicOrdinaryChain_NeededThroughInstalled"):
+    /// procurement (needed -> searching -> ordered -> arrived) is owner/manager/advisor -- an
+    /// assigned mechanic is refused -- and installing is the assigned mechanic's.</summary>
     [Fact]
-    public async Task StatusTransition_MechanicOrdinaryChain_NeededThroughInstalled()
+    public async Task StatusTransition_D10Chain_AdvisorProcures_MechanicRefusedProcurement_MechanicInstalls()
     {
         await fixture.ResetDatabaseAsync();
         var (ownerToken, garageId, _) = await SeedAuthenticatedUserAsync(role: "owner");
@@ -421,9 +430,19 @@ public class JobPartsApiTests(IntegrationTestFixture fixture)
         var job = await ResourceSeedHelpers.SeedJobAsync(fixture, garageId, JobStatuses.InProgress);
         var client = fixture.CreateClient();
         var part = await CreatePartViaApiAsync(client, ownerToken, job.Id);
-        var mechanicToken = await SeedUserTokenAsync(garageId, "mechanic");
+        var mechanicToken = await SeedUserTokenAsync(garageId, "mechanic", job.Id);
+        var advisorToken = await SeedUserTokenAsync(garageId, "advisor");
 
-        var final = await AdvancePartToAsync(client, mechanicToken, part.Id, "searching", "ordered", "arrived", "installed");
+        var mechanicProcure = Authorized(HttpMethod.Post, $"/api/v1/parts/{part.Id}/status-transitions", mechanicToken);
+        mechanicProcure.Content = JsonContent.Create(new TransitionJobPartStatusRequest("searching", null, null));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(mechanicProcure)).StatusCode);
+
+        await AdvancePartToAsync(client, advisorToken, part.Id, "searching", "ordered", "arrived");
+        var advisorInstall = Authorized(HttpMethod.Post, $"/api/v1/parts/{part.Id}/status-transitions", advisorToken);
+        advisorInstall.Content = JsonContent.Create(new TransitionJobPartStatusRequest("installed", null, null));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(advisorInstall)).StatusCode);
+
+        var final = await AdvancePartToAsync(client, mechanicToken, part.Id, "installed");
 
         Assert.Equal("installed", final.Status);
         Assert.NotNull(final.OrderedAt);
@@ -483,7 +502,7 @@ public class JobPartsApiTests(IntegrationTestFixture fixture)
         var client = fixture.CreateClient();
         var part = await CreatePartViaApiAsync(client, ownerToken, job.Id);
         await AdvancePartToAsync(client, ownerToken, part.Id, "ordered", "arrived");
-        var mechanicToken = await SeedUserTokenAsync(garageId, "mechanic");
+        var mechanicToken = await SeedUserTokenAsync(garageId, "mechanic", job.Id); // D3: assigned mechanic
 
         var mechanicRequest = Authorized(HttpMethod.Post, $"/api/v1/parts/{part.Id}/status-transitions", mechanicToken);
         mechanicRequest.Content = JsonContent.Create(new TransitionJobPartStatusRequest("returned", "Wrong size", null));
@@ -509,7 +528,7 @@ public class JobPartsApiTests(IntegrationTestFixture fixture)
         var client = fixture.CreateClient();
         var part = await CreatePartViaApiAsync(client, ownerToken, job.Id);
         await AdvancePartToAsync(client, ownerToken, part.Id, "ordered");
-        var mechanicToken = await SeedUserTokenAsync(garageId, "mechanic");
+        var mechanicToken = await SeedUserTokenAsync(garageId, "mechanic", job.Id); // D3: assigned mechanic
 
         var flagRequest = Authorized(HttpMethod.Post, $"/api/v1/parts/{part.Id}/status-transitions", mechanicToken);
         flagRequest.Content = JsonContent.Create(new TransitionJobPartStatusRequest("issue_wrong_part", null, "Wrong bracket shipped"));
@@ -532,10 +551,11 @@ public class JobPartsApiTests(IntegrationTestFixture fixture)
         Assert.Equal("searching", resolved!.Status);
     }
 
+    // D10: the advisor now moves parts through procurement (see the D10 chain test above), so
+    // only the read-only accountant remains here (was: advisor + accountant).
     [Theory]
-    [InlineData("advisor")]
     [InlineData("accountant")]
-    public async Task StatusTransition_AdvisorOrAccountant_IsForbidden_ReadOnlyEnforced(string role)
+    public async Task StatusTransition_Accountant_IsForbidden_ReadOnlyEnforced(string role)
     {
         await fixture.ResetDatabaseAsync();
         var (ownerToken, garageId, _) = await SeedAuthenticatedUserAsync(role: "owner");

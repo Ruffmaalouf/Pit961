@@ -25,7 +25,12 @@ public sealed record JobDto(
     DateTimeOffset? PromisedAt, bool CustomerWaiting, string Source,
     bool Overnight, string? OvernightNote, bool IsWarrantyReturn, Guid? ParentJobId,
     string? CancellationReason, string? DeletionReason,
-    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
+    // Final decisions contract D4: what a mechanic needs without reading customer records.
+    // customerDisplayName is the FIRST NAME ONLY for a mechanic, the full name otherwise;
+    // mechanic names resolve even if the user was later deactivated.
+    string CustomerDisplayName, string VehicleDisplay,
+    string? PrimaryMechanicName, string? SecondaryMechanicName);
 
 public sealed record JobHistoryEntryDto(
     Guid Id, Guid? ActorId, string ActorName, string ActorRole,

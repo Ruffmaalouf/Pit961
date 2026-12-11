@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using GarageOS.Application.Abstractions;
 using GarageOS.Application.Common;
+using GarageOS.Application.Jobs;
 using GarageOS.Domain.Entities;
 
 namespace GarageOS.Application.Vehicles;
@@ -43,9 +44,9 @@ public sealed class VehicleManagementService(
     IVehicleMutationRepository vehicles,
     IVehicleQueryRepository vehiclesRead,
     ICustomerQueryRepository customersRead,
-    ICurrentTenant currentTenant)
+    ICurrentTenant currentTenant,
+    JobAccessScope accessScope)
 {
-    private static readonly HashSet<string> SoftDeleteAllowedRoles = new(StringComparer.Ordinal) { "owner", "manager" };
     private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
 
     /// <summary>Normalization mechanism per technical-architect's P2-WP2 design §3: trim,
@@ -58,8 +59,45 @@ public sealed class VehicleManagementService(
 
     private static string NormalizePlateCountry(string raw) => raw.Trim().ToUpperInvariant();
 
+    private static void ValidateVehicle(
+        string plateNumber, string plateCountry, string make, string model, int? year, int? mileage)
+    {
+        RequestValidation.Required(plateNumber, "Plate number");
+        RequestValidation.Required(plateCountry, "Plate country");
+        RequestValidation.Required(make, "Make");
+        RequestValidation.Required(model, "Model");
+        // R3: caps measured on the trimmed value (plates are stored normalized).
+        RequestValidation.MaxLength(plateNumber.Trim(), TextLimits.MaxPlateNumberLength, "Plate number");
+        RequestValidation.MaxLength(plateCountry.Trim(), TextLimits.MaxPlateCountryLength, "Plate country");
+        RequestValidation.MaxLength(make, TextLimits.MaxVehicleFieldLength, "Make");
+        RequestValidation.MaxLength(model, TextLimits.MaxVehicleFieldLength, "Model");
+        if (year is { } y && (y < RequestValidation.MinVehicleYear || y > RequestValidation.MaxVehicleYear))
+        {
+            throw new RequestValidationException(
+                $"Year must be between {RequestValidation.MinVehicleYear} and {RequestValidation.MaxVehicleYear}.");
+        }
+        RequestValidation.NotNegative(mileage, "Mileage");
+    }
+
+    /// <summary>R3: caps for the optional descriptive vehicle fields.</summary>
+    private static void ValidateVehicleDetails(
+        string? color, string? vin, string? engine, string? engineCode, string? transmission, string? drivetrain, string? fuelType)
+    {
+        RequestValidation.MaxLength(color, TextLimits.MaxVehicleFieldLength, "Color");
+        RequestValidation.MaxLength(vin, TextLimits.MaxVinLength, "VIN");
+        RequestValidation.MaxLength(engine, TextLimits.MaxVehicleFieldLength, "Engine");
+        RequestValidation.MaxLength(engineCode, TextLimits.MaxVehicleFieldLength, "Engine code");
+        RequestValidation.MaxLength(transmission, TextLimits.MaxVehicleFieldLength, "Transmission");
+        RequestValidation.MaxLength(drivetrain, TextLimits.MaxVehicleFieldLength, "Drivetrain");
+        RequestValidation.MaxLength(fuelType, TextLimits.MaxVehicleFieldLength, "Fuel type");
+    }
+
     public async Task<VehicleMutationResult> CreateAsync(CreateVehicleFields fields, CancellationToken ct = default)
     {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.FrontDesk, "Vehicle.Create");
+        ValidateVehicle(fields.PlateNumber, fields.PlateCountry, fields.Make, fields.Model, fields.Year, fields.CurrentMileage);
+        ValidateVehicleDetails(fields.Color, fields.Vin, fields.Engine, fields.EngineCode, fields.Transmission, fields.Drivetrain, fields.FuelType);
+
         var customer = await customersRead.FindByIdAsync(fields.CustomerId, ct);
         if (customer is null)
         {
@@ -100,6 +138,10 @@ public sealed class VehicleManagementService(
     /// <summary>Returns null if the vehicle is not found/cross-tenant.</summary>
     public async Task<VehicleMutationResult?> UpdateAsync(Guid vehicleId, UpdateVehicleFields fields, CancellationToken ct = default)
     {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.FrontDesk, "Vehicle.Update");
+        ValidateVehicle(fields.PlateNumber, fields.PlateCountry, fields.Make, fields.Model, fields.Year, fields.CurrentMileage);
+        ValidateVehicleDetails(fields.Color, fields.Vin, fields.Engine, fields.EngineCode, fields.Transmission, fields.Drivetrain, fields.FuelType);
+
         var existing = await vehicles.FindByIdAsync(vehicleId, ct);
         if (existing is null)
         {
@@ -124,9 +166,12 @@ public sealed class VehicleManagementService(
     }
 
     /// <summary>Returns null if not found/cross-tenant. Throws RolePermissionException if
-    /// the current role isn't owner/manager.</summary>
+    /// the current role isn't owner (final decisions contract D1: soft-delete is Owner-only).
+    /// The role check runs first: it depends only on the caller.</summary>
     public async Task<VehicleSoftDeleteResult?> SoftDeleteAsync(Guid vehicleId, CancellationToken ct = default)
     {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.OwnerOnly, "Vehicle.SoftDelete");
+
         var existing = await vehicles.FindByIdAsync(vehicleId, ct);
         if (existing is null)
         {
@@ -135,28 +180,36 @@ public sealed class VehicleManagementService(
 
         TenantGuard.EnsureOwned(existing.GarageId, currentTenant);
 
-        if (!SoftDeleteAllowedRoles.Contains(currentTenant.Role))
-        {
-            throw new RolePermissionException("Vehicle.SoftDelete");
-        }
-
         var hadOpenJobs = await vehiclesRead.HasOpenJobsAsync(vehicleId, ct);
         await vehicles.SoftDeleteAsync(vehicleId, currentTenant.UserId, ct);
         return new VehicleSoftDeleteResult(hadOpenJobs);
     }
 
-    public Task<Vehicle?> GetByIdAsync(Guid vehicleId, CancellationToken ct = default) =>
-        vehiclesRead.FindByIdAsync(vehicleId, ct);
+    /// <summary>D4: a mechanic may read a vehicle only when it is on a job assigned to them;
+    /// otherwise null (404), so existence is not revealed. Other roles unaffected.</summary>
+    public async Task<Vehicle?> GetByIdAsync(Guid vehicleId, CancellationToken ct = default)
+    {
+        var vehicle = await vehiclesRead.FindByIdAsync(vehicleId, ct);
+        return vehicle is null || !await accessScope.CanAccessVehicleAsync(vehicleId, ct) ? null : vehicle;
+    }
 
-    public Task<IReadOnlyList<Vehicle>> ListByCustomerAsync(Guid customerId, CancellationToken ct = default) =>
-        vehiclesRead.ListByCustomerAsync(customerId, ct);
+    /// <summary>403 for a mechanic (D4: customer data, including a customer's vehicle list).</summary>
+    public Task<IReadOnlyList<Vehicle>> ListByCustomerAsync(Guid customerId, CancellationToken ct = default)
+    {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.NonMechanic, "Customer.View");
+        return vehiclesRead.ListByCustomerAsync(customerId, ct);
+    }
 
     /// <summary>Live pre-submit duplicate check (API surface §4) -- the same
     /// normalization + query path CreateAsync/UpdateAsync use internally, exposed
     /// directly so the frontend can flag a likely duplicate while the user is still
-    /// typing, before the form is submitted.</summary>
+    /// typing, before the form is submitted. D4: 403 for a mechanic (each match names a
+    /// customer); every other role keeps it.</summary>
     public Task<IReadOnlyList<DuplicateVehicleMatch>> CheckDuplicatePlateAsync(
-        string plateNumber, string plateCountry, Guid? excludeVehicleId, CancellationToken ct = default) =>
-        vehiclesRead.FindDuplicatePlateCandidatesAsync(
-            NormalizePlateNumber(plateNumber), NormalizePlateCountry(plateCountry), excludeVehicleId, ct);
+        string plateNumber, string plateCountry, Guid? excludeVehicleId, CancellationToken ct = default)
+    {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.NonMechanic, "Vehicle.CheckDuplicatePlate");
+        return vehiclesRead.FindDuplicatePlateCandidatesAsync(
+            NormalizePlateNumber(plateNumber ?? string.Empty), NormalizePlateCountry(plateCountry ?? string.Empty), excludeVehicleId, ct);
+    }
 }

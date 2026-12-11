@@ -15,6 +15,9 @@ public class DiscountLimitHandlerTests
 {
     private static readonly Guid GarageId = Guid.NewGuid();
 
+    // D6: the cap now travels on the resource (the garage setting); 15.00 is the default.
+    private const decimal DefaultCap = 15.00m;
+
     private static ClaimsPrincipal BuildPrincipal(Guid? garageId, string? role) =>
         new(new ClaimsIdentity(BuildClaims(garageId, role), authenticationType: "Test"));
 
@@ -38,7 +41,7 @@ public class DiscountLimitHandlerTests
     {
         var principal = BuildPrincipal(GarageId, "manager");
 
-        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 15.00m));
+        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 15.00m, DefaultCap));
 
         Assert.True(context.HasSucceeded);
     }
@@ -48,7 +51,7 @@ public class DiscountLimitHandlerTests
     {
         var principal = BuildPrincipal(GarageId, "manager");
 
-        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 15.01m));
+        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 15.01m, DefaultCap));
 
         Assert.False(context.HasSucceeded);
         Assert.Contains(context.FailureReasons, r => r.Message == "exceeds_manager_cap");
@@ -59,7 +62,7 @@ public class DiscountLimitHandlerTests
     {
         var principal = BuildPrincipal(GarageId, "owner");
 
-        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 40.00m));
+        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 40.00m, DefaultCap));
 
         Assert.True(context.HasSucceeded);
     }
@@ -72,7 +75,7 @@ public class DiscountLimitHandlerTests
     {
         var principal = BuildPrincipal(GarageId, role);
 
-        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 5.00m));
+        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 5.00m, DefaultCap));
 
         Assert.False(context.HasSucceeded);
         Assert.Contains(context.FailureReasons, r => r.Message == "role_not_permitted");
@@ -84,7 +87,7 @@ public class DiscountLimitHandlerTests
         var principal = BuildPrincipal(Guid.NewGuid(), "manager");
         var otherGarageId = Guid.NewGuid();
 
-        var context = await RunAsync(principal, new DiscountAuthorizationResource(otherGarageId, 5.00m));
+        var context = await RunAsync(principal, new DiscountAuthorizationResource(otherGarageId, 5.00m, DefaultCap));
 
         Assert.False(context.HasSucceeded);
         Assert.Contains(context.FailureReasons, r => r.Message == "tenant_mismatch");
@@ -95,9 +98,38 @@ public class DiscountLimitHandlerTests
     {
         var principal = BuildPrincipal(garageId: null, role: "manager");
 
-        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 5.00m));
+        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 5.00m, DefaultCap));
 
         Assert.False(context.HasSucceeded);
         Assert.Contains(context.FailureReasons, r => r.Message == "tenant_mismatch");
+    }
+
+    // ---- D6: a non-default garage cap is honoured exactly (boundary inclusive) ----
+
+    [Theory]
+    [InlineData(10.00, true)]
+    [InlineData(10.01, false)]
+    [InlineData(15.00, false)] // the old constant no longer applies
+    public async Task Manager_NonDefaultCap10_IsHonoured(decimal percent, bool expectedSuccess)
+    {
+        var principal = BuildPrincipal(GarageId, "manager");
+
+        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, percent, 10.00m));
+
+        Assert.Equal(expectedSuccess, context.HasSucceeded);
+        if (!expectedSuccess)
+        {
+            Assert.Contains(context.FailureReasons, r => r.Message == "exceeds_manager_cap");
+        }
+    }
+
+    [Fact]
+    public async Task Owner_IsExemptFromANonDefaultCap()
+    {
+        var principal = BuildPrincipal(GarageId, "owner");
+
+        var context = await RunAsync(principal, new DiscountAuthorizationResource(GarageId, 60.00m, 10.00m));
+
+        Assert.True(context.HasSucceeded);
     }
 }

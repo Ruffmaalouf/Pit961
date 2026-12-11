@@ -32,6 +32,7 @@ public sealed class AppDbContext : DbContext
     public DbSet<JobPart> JobParts => Set<JobPart>();
     public DbSet<Invoice> Invoices => Set<Invoice>();
     public DbSet<Payment> Payments => Set<Payment>();
+    public DbSet<PaymentIntent> PaymentIntents => Set<PaymentIntent>();
     public DbSet<JobHistoryEntry> JobHistory => Set<JobHistoryEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)

@@ -16,7 +16,13 @@ public sealed record UpdateJobIntakeFields(
     string? CustomerComplaint, string? AdvisorNotes, DateTimeOffset? PromisedAt,
     bool CustomerWaiting, bool Overnight, string? OvernightNote);
 
-public enum JobMutationOutcome { Ok, CustomerNotFound, VehicleNotFound, ParentJobNotFound }
+public enum JobMutationOutcome { Ok, CustomerNotFound, VehicleNotFound, ParentJobNotFound, NotFound, Conflict, IntakeLocked }
+
+/// <summary>Fix round (QA finding M3): 409 message for an intake edit on a closed/cancelled/deleted job.</summary>
+public static class JobMessages
+{
+    public const string IntakeLocked = "This job is closed and its intake details can no longer be edited.";
+}
 
 public sealed class JobMutationResult
 {
@@ -33,6 +39,9 @@ public sealed class JobMutationResult
     public static JobMutationResult CustomerNotFound() => new(JobMutationOutcome.CustomerNotFound, null);
     public static JobMutationResult VehicleNotFound() => new(JobMutationOutcome.VehicleNotFound, null);
     public static JobMutationResult ParentJobNotFound() => new(JobMutationOutcome.ParentJobNotFound, null);
+    public static JobMutationResult NotFound() => new(JobMutationOutcome.NotFound, null);
+    public static JobMutationResult Conflict() => new(JobMutationOutcome.Conflict, null);
+    public static JobMutationResult IntakeLocked() => new(JobMutationOutcome.IntakeLocked, null);
 }
 
 /// <summary>
@@ -48,10 +57,27 @@ public sealed class JobManagementService(
     IJobQueryRepository jobsRead,
     ICustomerQueryRepository customersRead,
     IVehicleQueryRepository vehiclesRead,
-    ICurrentTenant currentTenant)
+    IUserQueryRepository usersRead,
+    ICurrentTenant currentTenant,
+    JobAccessScope accessScope)
 {
+    private static void ValidateIntake(
+        int? mileageAtIntake, string? customerComplaint, string? advisorNotes, string? overnightNote)
+    {
+        RequestValidation.NotNegative(mileageAtIntake, "Mileage at intake");
+        // R3: free-text caps (shared "<Field> must be N characters or fewer." title).
+        RequestValidation.MaxLength(customerComplaint, TextLimits.MaxNotesLength, "Customer complaint");
+        RequestValidation.MaxLength(advisorNotes, TextLimits.MaxNotesLength, "Advisor notes");
+        RequestValidation.MaxLength(overnightNote, TextLimits.MaxNotesLength, "Overnight note");
+    }
+
     public async Task<JobMutationResult> CreateAsync(CreateJobFields fields, CancellationToken ct = default)
     {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.FrontDesk, "Job.Create");
+        RequestValidation.Required(fields.Source, "Source");
+        RequestValidation.MaxLength(fields.Source, TextLimits.MaxJobSourceLength, "Source");
+        ValidateIntake(fields.MileageAtIntake, fields.CustomerComplaint, fields.AdvisorNotes, fields.OvernightNote);
+
         var customer = await customersRead.FindByIdAsync(fields.CustomerId, ct);
         if (customer is null)
         {
@@ -70,6 +96,16 @@ public sealed class JobManagementService(
         // cross-tenant fields.CustomerId/VehicleId would already have returned null above.
         TenantGuard.EnsureOwned(customer.GarageId, currentTenant);
         TenantGuard.EnsureOwned(vehicle.GarageId, currentTenant);
+
+        // Cross-entity integrity: the vehicle must belong to the customer the job is being
+        // opened for -- both ids are client-supplied and independently tenant-valid.
+        if (vehicle.CustomerId != customer.Id)
+        {
+            throw new RequestValidationException("The vehicle does not belong to the selected customer.");
+        }
+
+        await RequestValidation.EnsureMechanicAsync(usersRead, fields.PrimaryMechanicId, "Primary mechanic", ct);
+        await RequestValidation.EnsureMechanicAsync(usersRead, fields.SecondaryMechanicId, "Secondary mechanic", ct);
 
         // Security-review finding (P2-WP3 gate): ParentJobId is client-suppliable
         // (CreateJobRequest.ParentJobId) and was being persisted with NO ownership check at
@@ -119,22 +155,85 @@ public sealed class JobManagementService(
         return JobMutationResult.Ok(inserted);
     }
 
-    public async Task<Job?> UpdateIntakeAsync(Guid jobId, UpdateJobIntakeFields fields, CancellationToken ct = default)
+    public async Task<JobMutationResult> UpdateIntakeAsync(Guid jobId, UpdateJobIntakeFields fields, CancellationToken ct = default)
     {
+        RequestValidation.EnsureRole(currentTenant, RoleSets.FrontDesk, "Job.UpdateIntake");
+        ValidateIntake(fields.MileageAtIntake, fields.CustomerComplaint, fields.AdvisorNotes, fields.OvernightNote);
+
         var existing = await jobs.FindByIdAsync(jobId, ct);
         if (existing is null)
         {
-            return null;
+            return JobMutationResult.NotFound();
         }
 
         TenantGuard.EnsureOwned(existing.GarageId, currentTenant);
 
-        await jobs.UpdateIntakeDetailsAsync(jobId, fields, ct);
-        return await jobs.FindByIdAsync(jobId, ct);
+        // Fix round (QA finding M3): a closed/cancelled/deleted job's intake record is final.
+        // (A deleted job is normally already invisible through the soft-delete filter -> 404.)
+        if (JobStatuses.IntakeLocked.Contains(existing.Status))
+        {
+            return JobMutationResult.IntakeLocked();
+        }
+
+        // An unchanged assignment is never re-validated: a mechanic who has since been
+        // deactivated must not make every other intake edit on that job fail.
+        if (fields.PrimaryMechanicId != existing.PrimaryMechanicId)
+        {
+            await RequestValidation.EnsureMechanicAsync(usersRead, fields.PrimaryMechanicId, "Primary mechanic", ct);
+        }
+        if (fields.SecondaryMechanicId != existing.SecondaryMechanicId)
+        {
+            await RequestValidation.EnsureMechanicAsync(usersRead, fields.SecondaryMechanicId, "Secondary mechanic", ct);
+        }
+
+        try
+        {
+            await jobs.UpdateIntakeDetailsAsync(jobId, fields, ct);
+        }
+        catch (JobConcurrencyConflictException)
+        {
+            // A concurrent write (another intake edit or a status transition, including a
+            // soft-delete) raced this one -- tell the caller to refresh and retry.
+            return JobMutationResult.Conflict();
+        }
+
+        var updated = await jobs.FindByIdAsync(jobId, ct);
+        return updated is null ? JobMutationResult.NotFound() : JobMutationResult.Ok(updated);
     }
 
-    public Task<Job?> GetByIdAsync(Guid jobId, CancellationToken ct = default) => jobsRead.FindByIdAsync(jobId, ct);
+    /// <summary>D3: null (404) when the job does not exist, is in another garage, or -- for a
+    /// mechanic -- is not assigned to the caller.</summary>
+    public async Task<Job?> GetByIdAsync(Guid jobId, CancellationToken ct = default)
+    {
+        var job = await jobsRead.FindByIdAsync(jobId, ct);
+        return job is null || !await accessScope.CanAccessJobAsync(jobId, ct) ? null : job;
+    }
 
-    public Task<IReadOnlyList<JobHistoryEntry>> GetHistoryAsync(Guid jobId, CancellationToken ct = default) =>
-        jobsRead.GetHistoryAsync(jobId, ct);
+    /// <summary>D3: null (404) under the same rule as <see cref="GetByIdAsync"/>.</summary>
+    public async Task<IReadOnlyList<JobHistoryEntry>?> GetHistoryAsync(Guid jobId, CancellationToken ct = default)
+    {
+        var job = await GetByIdAsync(jobId, ct);
+        return job is null ? null : await jobsRead.GetHistoryAsync(jobId, ct);
+    }
+
+    /// <summary>D4: the job plus its display data, reduced to what the caller's role may see
+    /// (customer first name only for a mechanic). The single builder behind every endpoint that
+    /// returns JobDto. Callers have already established the job is visible to the caller.</summary>
+    public async Task<JobView> ToViewAsync(Job job, CancellationToken ct = default)
+    {
+        var names = await jobsRead.GetDisplayNamesAsync(
+            currentTenant.GarageId, job.CustomerId, job.VehicleId, job.PrimaryMechanicId, job.SecondaryMechanicId, ct);
+        return new JobView(
+            job,
+            CustomerPrivacy.DisplayNameFor(currentTenant.Role, names.CustomerFirstName, names.CustomerLastName),
+            names.VehicleDisplay,
+            names.PrimaryMechanicName,
+            names.SecondaryMechanicName);
+    }
 }
+
+/// <summary>D4: what every JobDto is built from. <see cref="CustomerDisplayName"/> is already
+/// role-reduced (CustomerPrivacy).</summary>
+public sealed record JobView(
+    Job Job, string CustomerDisplayName, string VehicleDisplay,
+    string? PrimaryMechanicName, string? SecondaryMechanicName);

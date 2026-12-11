@@ -5,9 +5,10 @@ namespace GarageOS.Infrastructure.Security.Authorization;
 /// <summary>
 /// WP-5 brief §2. Subtotal is Estimate.Subtotal (pre-discount) -- 06_permission_matrix.md
 /// Special Rule 3 is explicit the $500 check reads Subtotal, never Total. Never pass Total
-/// into this resource.
+/// into this resource. ApprovalThreshold (final decisions contract D6) is the caller garage's
+/// GarageSettings.EstimateApprovalThreshold (default 500.00), loaded by EstimateApprovalService.
 /// </summary>
-public sealed record EstimateApprovalAuthorizationResource(Guid GarageId, decimal Subtotal);
+public sealed record EstimateApprovalAuthorizationResource(Guid GarageId, decimal Subtotal, decimal ApprovalThreshold);
 
 /// <summary>
 /// WP-5 brief §2 design-alternatives discussion. This requirement's Handler encodes a
@@ -37,8 +38,6 @@ public sealed class EstimateApprovalThresholdRequirement : IAuthorizationRequire
 public sealed class EstimateApprovalThresholdHandler
     : AuthorizationHandler<EstimateApprovalThresholdRequirement, EstimateApprovalAuthorizationResource>
 {
-    public const decimal ApprovalThreshold = 500.00m;
-
     protected override Task HandleRequirementAsync(
         AuthorizationHandlerContext context,
         EstimateApprovalThresholdRequirement requirement,
@@ -58,7 +57,8 @@ public sealed class EstimateApprovalThresholdHandler
         // matrix requires the >$500 routing to apply "regardless of actor role" too, Owner
         // included. Succeed() here is NOT "this actor may broadly send estimates" -- that
         // eligibility question is out of WP-5 scope (brief §6).
-        if (resource.Subtotal <= ApprovalThreshold)
+        // Strictly greater than the threshold routes; exactly the threshold passes (D6).
+        if (resource.Subtotal <= resource.ApprovalThreshold)
         {
             context.Succeed(requirement);
             return Task.CompletedTask;

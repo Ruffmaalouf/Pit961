@@ -1,5 +1,8 @@
 using GarageOS.Api.Contracts;
+using GarageOS.Application.Abstractions;
+using GarageOS.Application.Common;
 using GarageOS.Application.Estimates;
+using GarageOS.Domain.Common;
 using GarageOS.Domain.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -21,7 +24,8 @@ namespace GarageOS.Api.Controllers;
 public sealed class EstimatesController(
     EstimateManagementService estimateService,
     EstimateDiscountService discountService,
-    EstimateApprovalService approvalService) : ControllerBase
+    EstimateApprovalService approvalService,
+    ICurrentTenant currentTenant) : ControllerBase
 {
     [HttpPost]
     public async Task<ActionResult<EstimateDto>> Create([FromBody] CreateEstimateRequest request, CancellationToken ct)
@@ -120,7 +124,7 @@ public sealed class EstimatesController(
         Guid id, [FromBody] RecordCustomerApprovalRequest request, CancellationToken ct)
     {
         var result = await estimateService.RecordCustomerApprovalAsync(
-            id, request.Decision, request.ApprovalMethod, request.ApprovedByName, ct);
+            id, request.Decision, request.ApprovalMethod, request.ApprovedByName, request.ApprovedItemIds, ct);
 
         return result.Outcome switch
         {
@@ -166,18 +170,33 @@ public sealed class EstimatesController(
     }
 
     private static EstimateItemFields ToItemFields(EstimateItemRequest r) =>
-        new(r.Type, r.Description, r.PartNumber, r.Quantity, r.UnitCost, r.UnitPrice, r.SortOrder);
+        new(r.Type, r.Description, r.PartNumber, r.Quantity, r.UnitCost, r.UnitPrice, r.SortOrder, r.Id);
 
     private async Task<EstimateDto> ToDtoAsync(Estimate e, CancellationToken ct)
     {
         var items = await estimateService.GetItemsAsync(e.Id, ct);
+        // The single redaction point for estimate money (see MoneyVisibility): item cost uses
+        // the ESTIMATE COST rule (owner/accountant only -- final decisions contract D5; fix
+        // round, Security H-1: advisors
+        // previously read every item's cost through the price rule, which also defeated the
+        // job-part cost redaction); prices/totals use the price rule (a mechanic sees no money
+        // field at all).
+        var role = currentTenant.Role;
+        decimal? price(decimal? v) => MoneyVisibility.PriceOrNull(role, v);
+        decimal? cost(decimal v) => MoneyVisibility.EstimateCostOrNull(role, v);
+        // approvedTotal: null until a customer decision is recorded (see EstimateBilling).
+        var approvedTotal = e.ApprovedAt is null ? null : EstimateBilling.Compute(e, items)?.Total;
         return new EstimateDto(
             e.Id, e.JobId, e.Type, e.ParentEstimateId, e.RevisionNumber, e.Status,
             e.ApprovalMethod, e.ApprovedByName, e.ApprovedAt, e.SentAt,
-            e.Subtotal, e.TaxAmount, e.DiscountAmount, e.Total, e.Notes,
-            e.CreatedAt, e.UpdatedAt,
+            price(e.Subtotal), price(e.TaxAmount), price(e.DiscountAmount), price(e.Total), price(approvedTotal),
+            e.Notes, e.CreatedAt, e.UpdatedAt,
             items.Select(i => new EstimateItemDto(
-                i.Id, i.Type, i.Description, i.PartNumber, i.Quantity, i.UnitCost, i.UnitPrice,
-                i.ApprovalStatus, i.SortOrder)).ToList());
+                i.Id, i.Type, i.Description, i.PartNumber, i.Quantity, cost(i.UnitCost), price(i.UnitPrice),
+                i.ApprovalStatus, i.SortOrder,
+                // Same redaction as the unit field each derives from; the MoneyRounding line
+                // rule, so the visible lines sum to the visible subtotal.
+                price(MoneyRounding.LineTotal(i.Quantity, i.UnitPrice)),
+                cost(MoneyRounding.LineTotal(i.Quantity, i.UnitCost)))).ToList());
     }
 }

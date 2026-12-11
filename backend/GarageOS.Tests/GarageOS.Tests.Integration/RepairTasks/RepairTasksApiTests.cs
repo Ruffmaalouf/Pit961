@@ -87,7 +87,10 @@ public class RepairTasksApiTests(IntegrationTestFixture fixture)
         // QA-remediation (BLOCKER B1): pre-activate the Job (see JobActivationGate tests
         // below for the gate itself) so every OTHER test here isolates its own concern.
         var job = await ResourceSeedHelpers.SeedJobAsync(fixture, garageId, JobStatuses.InProgress);
-        var (token, _) = await SeedUserTokenAsync(garageId, role);
+        var (token, userId) = await SeedUserTokenAsync(garageId, role);
+        // D3: put the user on the job, so for a mechanic the ROLE rule (task creation is a
+        // management action) -- not job scoping -- is what refuses.
+        await ResourceSeedHelpers.AssignMechanicAsync(fixture, garageId, job.Id, userId);
         var client = fixture.CreateClient();
 
         var request = Authorized(HttpMethod.Post, "/api/v1/repair-tasks", token);
@@ -340,7 +343,8 @@ public class RepairTasksApiTests(IntegrationTestFixture fixture)
         var job = await ResourceSeedHelpers.SeedJobAsync(fixture, garageId, JobStatuses.InProgress);
         var client = fixture.CreateClient();
         var task = await CreateTaskViaApiAsync(client, ownerToken, job.Id);
-        var (mechanicToken, _) = await SeedUserTokenAsync(garageId, "mechanic");
+        var (mechanicToken, mechanicId) = await SeedUserTokenAsync(garageId, "mechanic");
+        await ResourceSeedHelpers.AssignMechanicAsync(fixture, garageId, job.Id, mechanicId); // D3: role rule, not scoping
 
         var request = Authorized(HttpMethod.Put, $"/api/v1/repair-tasks/{task.Id}", mechanicToken);
         request.Content = JsonContent.Create(new UpdateRepairTaskRequest(
@@ -394,9 +398,12 @@ public class RepairTasksApiTests(IntegrationTestFixture fixture)
         // below for the gate itself) so every OTHER test here isolates its own concern.
         var job = await ResourceSeedHelpers.SeedJobAsync(fixture, garageId, JobStatuses.InProgress);
         var (assignedToken, assignedMechanicId) = await SeedUserTokenAsync(garageId, "mechanic");
-        var (otherToken, _) = await SeedUserTokenAsync(garageId, "mechanic");
+        var (otherToken, otherMechanicId) = await SeedUserTokenAsync(garageId, "mechanic");
         var client = fixture.CreateClient();
         var task = await CreateTaskViaApiAsync(client, ownerToken, job.Id, assignedMechanicId);
+        // D3: the other mechanic is on the job (secondary), so the per-task rule -- not
+        // job scoping -- is what refuses.
+        await ResourceSeedHelpers.AssignMechanicAsync(fixture, garageId, job.Id, otherMechanicId, secondary: true);
 
         var request = Authorized(HttpMethod.Post, $"/api/v1/repair-tasks/{task.Id}/status-transitions", otherToken);
         request.Content = JsonContent.Create(new TransitionRepairTaskStatusRequest("in_progress"));
@@ -515,11 +522,11 @@ public class RepairTasksApiTests(IntegrationTestFixture fixture)
     }
 
     [Fact]
-    public async Task ConcurrentStatusTransition_ViaController_SecondRequestReturnsConflict_NotUnhandled500()
+    public async Task StaleFromStatus_AtRepositoryLevel_ThrowsConcurrencyConflictException()
     {
-        // Proves the controller boundary itself: a stale-fromStatus compare-and-swap
-        // failure inside RepairTaskMutationRepository.TransitionStatusAsync surfaces as a
-        // clean 409, never an unhandled 500.
+        // Repository-level only (the HTTP-level 409 proof lives in HttpConcurrencyConflictTests): a stale-fromStatus compare-and-swap
+        // failure inside RepairTaskMutationRepository.TransitionStatusAsync raises the framework-free
+        // RepairTaskConcurrencyConflictException that the service/controller map to 409.
         await fixture.ResetDatabaseAsync();
         var (token, garageId, _) = await SeedAuthenticatedUserAsync(role: "owner");
         // QA-remediation (BLOCKER B1): pre-activate the Job (see JobActivationGate tests

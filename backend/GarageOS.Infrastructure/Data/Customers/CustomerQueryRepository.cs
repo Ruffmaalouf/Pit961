@@ -33,12 +33,15 @@ public sealed class CustomerQueryRepository(AppDbContext db) : ICustomerQueryRep
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = search.Trim();
+            // Escape LIKE metacharacters so "%", "_" and "\" in the user's input match
+            // literally instead of acting as wildcards (escape char declared below).
+            var term = search.Trim().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+            var pattern = $"%{term}%";
             query = query.Where(c =>
-                EF.Functions.ILike(c.FirstName, $"%{term}%")
-                || (c.LastName != null && EF.Functions.ILike(c.LastName, $"%{term}%"))
-                || EF.Functions.ILike(c.Phone, $"%{term}%")
-                || (c.Email != null && EF.Functions.ILike(c.Email, $"%{term}%")));
+                EF.Functions.ILike(c.FirstName, pattern, "\\")
+                || (c.LastName != null && EF.Functions.ILike(c.LastName, pattern, "\\"))
+                || EF.Functions.ILike(c.Phone, pattern, "\\")
+                || (c.Email != null && EF.Functions.ILike(c.Email, pattern, "\\")));
         }
 
         if (isFleet.HasValue)
@@ -103,7 +106,7 @@ public sealed class CustomerQueryRepository(AppDbContext db) : ICustomerQueryRep
 
         var jobIds = page.Select(j => j.Id).ToList();
         var invoiceTotals = await db.Invoices.AsNoTracking()
-            .Where(inv => jobIds.Contains(inv.JobId))
+            .Where(inv => jobIds.Contains(inv.JobId) && inv.Status != "voided") // P2-WP6: a voided invoice is not billed
             .GroupBy(inv => inv.JobId)
             .Select(g => new { JobId = g.Key, Total = g.Sum(inv => inv.Total) })
             .ToDictionaryAsync(x => x.JobId, x => x.Total, ct);
@@ -122,7 +125,7 @@ public sealed class CustomerQueryRepository(AppDbContext db) : ICustomerQueryRep
         var jobIds = db.Jobs.AsNoTracking().Where(j => j.CustomerId == customerId).Select(j => j.Id);
 
         var totals = await db.Invoices.AsNoTracking()
-            .Where(inv => jobIds.Contains(inv.JobId))
+            .Where(inv => jobIds.Contains(inv.JobId) && inv.Status != "voided") // P2-WP6: voided invoices owe nothing
             .GroupBy(_ => 1)
             .Select(g => new { TotalInvoiced = g.Sum(i => i.Total), TotalPaid = g.Sum(i => i.TotalPaid) })
             .SingleOrDefaultAsync(ct);
